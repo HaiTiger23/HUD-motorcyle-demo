@@ -26,6 +26,7 @@ std::atomic<uint32_t> session{0}, phoneReady{0};
 std::atomic<uint8_t> voicePurpose{0};
 bool microphone=false;
 std::atomic<bool> tonePending{false},toneBusy{false};
+std::atomic<uint8_t> tonePattern{0};
 struct PlaybackBlock { uint16_t size; uint8_t bytes[172]; };
 struct PlaybackAck { uint32_t id; uint16_t peer; uint8_t phase; uint16_t consumed; };
 QueueHandle_t playbackQueue,playbackAcks;
@@ -215,12 +216,41 @@ void worker(void*) {
         }
         if(!held) {
             if(tonePending.exchange(false)) {
+                auto playBurst=[&](int freqHz,int blocks,int16_t amp) {
+                    int phase=0;
+                    for(int block=0;block<blocks;++block) {
+                        for(int i=0;i<320;++i,++phase) {
+                            const int16_t sample=freqHz>0 ? int16_t(amp*sinf(2*3.14159265f*freqHz*phase/16000)) : 0;
+                            stereo[2*i]=stereo[2*i+1]=sample;
+                        }
+                        size_t wrote=0;
+                        if(i2s_write(I2S_NUM_0,stereo,sizeof(stereo),&wrote,pdMS_TO_TICKS(100))!=ESP_OK) return false;
+                    }
+                    return true;
+                };
+                const uint8_t pattern=tonePattern.load();
                 i2s_zero_dma_buffer(I2S_NUM_0); i2s_start(I2S_NUM_0);
                 digitalWrite(1,LOW); // SC8002B SHUTDOWN is active HIGH.
-                for(int block=0;block<12;++block) {
-                    for(int i=0;i<320;++i) stereo[2*i]=stereo[2*i+1]=int16_t(8000*sinf(2*3.14159265f*660*(block*320+i)/16000));
-                    size_t wrote=0;
-                    if(i2s_write(I2S_NUM_0,stereo,sizeof(stereo),&wrote,pdMS_TO_TICKS(100))!=ESP_OK) break;
+                switch(pattern) {
+                case 1: // Turn approaching (~200 m): single crisp chime
+                    playBurst(880,7,7500);
+                    break;
+                case 2: // Turn imminent (~50 m) / arrived: double chime
+                    if(playBurst(1046,5,8000) && playBurst(0,3,0)) playBurst(1046,6,8000);
+                    break;
+                case 3: // Overspeed / speed camera warning: triple alert chirp
+                    if(playBurst(1320,4,9000) && playBurst(0,2,0) && playBurst(980,4,9000) && playBurst(0,2,0))
+                        playBurst(1320,4,9000);
+                    break;
+                case 4: // Incoming call ring trill
+                    if(playBurst(784,3,8500) && playBurst(988,3,8500) && playBurst(784,3,8500) && playBurst(988,3,8500) &&
+                       playBurst(0,4,0) &&
+                       playBurst(784,3,8500) && playBurst(988,3,8500) && playBurst(784,3,8500))
+                        playBurst(988,3,8500);
+                    break;
+                default: // Speaker test
+                    playBurst(660,12,8000);
+                    break;
                 }
                 vTaskDelay(pdMS_TO_TICKS(180));
                 digitalWrite(1,HIGH); i2s_stop(I2S_NUM_0); i2s_zero_dma_buffer(I2S_NUM_0); toneBusy=false;
@@ -404,6 +434,23 @@ bool aiVoiceHistoryControl(uint8_t action,uint8_t index) {
     }
     return sent;
 }
+bool aiVoiceQuickPoiControl(uint8_t poiIndex) {
+    if(poiIndex>=3 || !guard || !channel || !server || server->getConnectedCount()!=1 || active) return false;
+    const auto peer=server->getPeerInfo(uint8_t(0)); if(!peer.isEncrypted()) return false;
+    uint32_t id=0;
+    xSemaphoreTake(guard,portMAX_DELAY);
+    id=++session; destination={}; destination.session=id; destination.phase=0; historyWaitingAt=millis();
+    strlcpy(destination.status,"Đang tìm địa điểm quanh đây...",sizeof(destination.status)); ++view.revision;
+    xSemaphoreGive(guard);
+    uint8_t packet[6]={0x57}; putWord(packet+1,id); packet[5]=poiIndex;
+    const bool sent=channel->notify(packet,sizeof(packet),peer.getConnHandle());
+    if(!sent) {
+        historyWaitingAt=0;
+        xSemaphoreTake(guard,portMAX_DELAY); destination.phase=3;
+        strlcpy(destination.status,"Chưa gửi được yêu cầu. Kiểm tra kết nối.",sizeof(destination.status)); ++view.revision; xSemaphoreGive(guard);
+    }
+    return sent;
+}
 bool aiVoiceDestinationControl(uint8_t action,uint8_t index) {
     uint32_t currentSession=0;
     uint8_t currentCount=0;
@@ -480,8 +527,13 @@ bool aiVoiceSetSpeakerVolume(uint8_t volume) {
     const uint8_t current=Wire.read();
     return writeCodec(0x32,gain) && writeCodec(0x31,volume ? current&~0x60 : current|0x60);
 }
+bool aiVoicePlayTone(uint8_t pattern) {
+    const uint8_t vol=hudHardwareSettingsGet().speakerVolume;
+    if(pattern>4 || held || active || toneBusy || playing || !vol || !aiVoiceSetSpeakerVolume(vol)) return false;
+    tonePattern=pattern; toneBusy=true; tonePending=true; return true;
+}
 bool aiVoiceTestSpeaker() {
     if(held || active || toneBusy || playing || !aiVoiceSetSpeakerVolume(hudHardwareSettingsGet().speakerVolume)) return false;
-    toneBusy=true; tonePending=true; return true;
+    tonePattern=0; toneBusy=true; tonePending=true; return true;
 }
 bool aiVoiceSpeakerBusy() { return playing || toneBusy; }

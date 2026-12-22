@@ -117,7 +117,7 @@ enum EdgeToken {
             catch {
                 try Task.checkCancellation()
                 if attempt==1 { throw Self.failure("Không tải được giọng Edge. Vui lòng thử lại hoặc chọn giọng iPhone.") }
-                try await Task.sleep(nanoseconds:500_000_000)
+                try await Task.sleep(nanoseconds:300_000_000)
             }
         }
         throw CancellationError()
@@ -132,33 +132,46 @@ enum EdgeToken {
         request.setValue("no-cache",forHTTPHeaderField:"Cache-Control")
         request.setValue("muid=\(UUID().uuidString.replacingOccurrences(of:"-",with:""));",forHTTPHeaderField:"Cookie")
         let task=EdgeSocket(request:request); socket=task
-        let timeout=Task { try await Task.sleep(nanoseconds:45_000_000_000); task.cancel() }
+        var timedOut=false
+        let timeout=Task { @MainActor in
+            try? await Task.sleep(nanoseconds:12_000_000_000)
+            guard !Task.isCancelled else { return }
+            timedOut=true
+            task.cancel()
+        }
         defer { timeout.cancel(); task.cancel(); if socket===task { socket=nil } }
-        return try await withTaskCancellationHandler {
-            try await task.start()
-            let formatter=DateFormatter(); formatter.locale=Locale(identifier:"en_US_POSIX"); formatter.timeZone=TimeZone(secondsFromGMT:0)
-            formatter.dateFormat="EEE MMM dd yyyy HH:mm:ss 'GMT+0000 (Coordinated Universal Time)'"
-            let stamp=formatter.string(from:Date())
-            try await task.send(.string("X-Timestamp:\(stamp)\r\nContent-Type:application/json; charset=utf-8\r\nPath:speech.config\r\n\r\n{\"context\":{\"synthesis\":{\"audio\":{\"metadataoptions\":{\"sentenceBoundaryEnabled\":\"false\",\"wordBoundaryEnabled\":\"false\"},\"outputFormat\":\"audio-24khz-48kbitrate-mono-mp3\"}}}}\r\n"))
-            let ssml="<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='vi-VN'><voice name='\(voice)'><prosody pitch='+0Hz' rate='+0%' volume='+0%'>\(Self.escaped(text))</prosody></voice></speak>"
-            try await task.send(.string("X-RequestId:\(id)\r\nContent-Type:application/ssml+xml\r\nX-Timestamp:\(stamp)Z\r\nPath:ssml\r\n\r\n\(ssml)"))
-            var result=Data()
-            for _ in 0..<2000 {
-                try Task.checkCancellation()
-                switch try await task.receive() {
-                case .data(let bytes):
-                    result.append(try Self.audio(bytes))
-                    guard result.count<=1024*1024 else { throw Self.failure("Giọng đọc quá dài") }
-                case .string(let message):
-                    if message.components(separatedBy:"\r\n").contains("Path:turn.end") {
-                        guard !result.isEmpty else { throw Self.failure("Edge chưa trả âm thanh") }
-                        return result
+        do {
+            return try await withTaskCancellationHandler {
+                try await task.start()
+                let formatter=DateFormatter(); formatter.locale=Locale(identifier:"en_US_POSIX"); formatter.timeZone=TimeZone(secondsFromGMT:0)
+                formatter.dateFormat="EEE MMM dd yyyy HH:mm:ss 'GMT+0000 (Coordinated Universal Time)'"
+                let stamp=formatter.string(from:Date())
+                try await task.send(.string("X-Timestamp:\(stamp)\r\nContent-Type:application/json; charset=utf-8\r\nPath:speech.config\r\n\r\n{\"context\":{\"synthesis\":{\"audio\":{\"metadataoptions\":{\"sentenceBoundaryEnabled\":\"false\",\"wordBoundaryEnabled\":\"false\"},\"outputFormat\":\"audio-24khz-48kbitrate-mono-mp3\"}}}}\r\n"))
+                let ssml="<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='vi-VN'><voice name='\(voice)'><prosody pitch='+0Hz' rate='+0%' volume='+0%'>\(Self.escaped(text))</prosody></voice></speak>"
+                try await task.send(.string("X-RequestId:\(id)\r\nContent-Type:application/ssml+xml\r\nX-Timestamp:\(stamp)Z\r\nPath:ssml\r\n\r\n\(ssml)"))
+                var result=Data()
+                for _ in 0..<2000 {
+                    try Task.checkCancellation()
+                    switch try await task.receive() {
+                    case .data(let bytes):
+                        result.append(try Self.audio(bytes))
+                        guard result.count<=1024*1024 else { throw Self.failure("Giọng đọc quá dài") }
+                    case .string(let message):
+                        if message.components(separatedBy:"\r\n").contains("Path:turn.end") {
+                            guard !result.isEmpty else { throw Self.failure("Edge chưa trả âm thanh") }
+                            return result
+                        }
+                    @unknown default: throw Self.failure("Định dạng giọng đọc chưa hỗ trợ")
                     }
-                @unknown default: throw Self.failure("Định dạng giọng đọc chưa hỗ trợ")
                 }
+                throw Self.failure("Quá nhiều gói giọng đọc")
+            } onCancel: { Task { @MainActor in task.cancel() } }
+        } catch {
+            if timedOut && !Task.isCancelled {
+                throw Self.failure("Hết thời gian kết nối Edge TTS")
             }
-            throw Self.failure("Quá nhiều gói giọng đọc")
-        } onCancel: { Task { @MainActor in task.cancel() } }
+            throw error
+        }
     }
 }
 

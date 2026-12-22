@@ -1,4 +1,12 @@
-# HUD Connect — cài đặt ESP32
+# App iPhone HUD Connect
+
+App SwiftUI dành cho iPhone chạy iOS 17 trở lên, gồm ba tab **Chỉ đường**,
+**Cài đặt** và **AI**. Xem [hướng dẫn bản hiện tại](../README.md) để bắt đầu
+dẫn đường, chạy thử tuyến hoặc sử dụng HUD khi khóa iPhone.
+
+Các mục kỹ thuật bên dưới ghi lại những lần triển khai và kiểm tra theo thời
+điểm. Xem [các bước cài app](#cài-thử-bằng-apple-account-thường) để cài bản
+hiện tại.
 
 ## Độ sáng, loa board, lật180° và giọng đọc AI
 
@@ -396,13 +404,14 @@ năng như một ứng dụng bản đồ chạy trực tiếp trên điện tho
 
 1. Cài Xcode đầy đủ từ App Store, mở lần đầu để hoàn tất cài thành phần iOS.
 2. Mở `HUDNavigator.xcodeproj` trong thư mục này.
-3. Chọn target HUDNavigator → Signing & Capabilities → chọn Personal Team của bạn.
-   Đổi `com.hudnavigator.personal` thành Bundle Identifier riêng nếu Xcode báo trùng.
+3. Trong **Signing & Capabilities**, chọn cùng Personal Team của bạn cho app
+   và các extension. Nếu Xcode báo trùng Bundle Identifier, dùng một ID riêng
+   cho app và giữ ID của từng extension cùng tiền tố với app.
 4. Cắm iPhone, tin cậy Mac; bật Developer Mode khi iPhone yêu cầu.
 5. Chọn iPhone làm thiết bị chạy và bấm Run. Đăng nhập Apple Account trong Xcode
    trên máy của bạn; không cần cung cấp mật khẩu vào mã nguồn/chat.
-6. Cho phép Bluetooth, kết nối HUD và đổi cài đặt. Nếu thử bản đồ, bật phiên
-   chia sẻ HUD Screen rồi mở ứng dụng Maps; không tìm điểm đến trong HUD Connect.
+6. Cho phép Bluetooth và vị trí, rồi kết nối HUD. Trong tab **Chỉ đường**,
+   tìm điểm đến, xem tuyến và bấm **Bắt đầu** hoặc **Chạy thử trên HUD**.
 
 Apple Account miễn phí hỗ trợ thử trực tiếp bằng Xcode, có giới hạn Personal
 Team và thời hạn provisioning khoảng 7 ngày, sau đó phải ký/nạp lại.
@@ -417,12 +426,11 @@ là Apple Account thường, nên chọn cài bằng Xcode trước.
 [Hướng dẫn Apple](https://developer.apple.com/testflight/).
 
 **IPA**: có thể xuất sau khi build được ứng dụng, nhưng file cần được ký theo
-phương thức cài tương ứng. IPA chưa ký không cài trực tiếp bằng cách bấm vào file.
+phương thức cài tương ứng. File IPA trong `output/` vẫn cần được ký phù hợp
+với iPhone và cách cài.
 Ad Hoc cần profile/chứng chỉ và iPhone đã đăng ký; xem
 [Apple Ad Hoc](https://developer.apple.com/help/account/provisioning-profiles/create-an-ad-hoc-provisioning-profile).
-Chưa có IPA ký sẵn, link TestFlight hoặc app được đưa lên App Store trong dự án.
-Icon ứng dụng, metadata phát hành và kiểm chứng trên máy thật cần hoàn thiện
-trước khi archive để phân phối công khai.
+Repo chưa cung cấp link TestFlight hay App Store.
 
 ## Kiểm chứng hiện tại
 

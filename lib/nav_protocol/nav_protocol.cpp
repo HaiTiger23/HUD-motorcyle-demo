@@ -131,4 +131,20 @@ Result Receiver::feed(const uint8_t* p, size_t size) {
     reset();
     return Result::Rejected;
 }
+bool decodeSafety(const uint8_t* data, size_t size, SafetySummary& out) {
+    if (!data || size != 8 || data[0] != 5 || data[1] > 250 || data[5] > 4 || data[7] > 6) return false;
+    const uint16_t camera = uint16_t(data[2]) | (uint16_t(data[3]) << 8);
+    if (camera != 0xFFFF && camera > 2000) return false;
+    out = SafetySummary{};
+    out.speedLimitKmh = data[1];
+    out.cameraMetres = camera;
+    out.overspeed = (data[4] & 1) != 0;
+    out.cameraWarning = (data[4] & 2) != 0;
+    out.limitIsOSM = (data[4] & 4) != 0;
+    out.limitIsEstimated = (data[4] & 8) != 0;
+    out.alertTone = data[5];
+    out.alertSeq = data[6];
+    out.hazardKind = data[7];
+    return true;
+}
 }

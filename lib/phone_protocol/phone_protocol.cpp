@@ -1,5 +1,6 @@
 #include "phone_protocol.h"
 
+#include <stdio.h>
 #include <string.h>
 
 namespace phone {
@@ -124,6 +125,7 @@ bool AppNameParser::feed(const uint8_t* bytes,size_t size) {
     return false;
 }
 
+
 bool decodeLocalTime(const uint8_t* data, size_t size, int32_t& offsetSeconds) {
     if (size < 2) return false;
     const int zone = static_cast<int8_t>(data[0]);
@@ -155,6 +157,230 @@ bool decodeCurrentTime(const uint8_t* data, size_t size, int32_t offsetSeconds,
 
 bool isGoogleMaps(const char* id) {
     return strcmp(id, "com.google.Maps") == 0 || strcmp(id, "com.google.maps") == 0;
+}
+
+static bool containsInsensitive(const char* haystack, const char* needle) {
+    if (!haystack || !needle || !needle[0]) return false;
+    const size_t nlen = strlen(needle);
+    for (const char* p = haystack; *p; ++p) {
+        size_t i = 0;
+        while (i < nlen && p[i]) {
+            unsigned char a = static_cast<unsigned char>(p[i]);
+            unsigned char b = static_cast<unsigned char>(needle[i]);
+            if (a >= 'A' && a <= 'Z') a = static_cast<unsigned char>(a + 32);
+            if (b >= 'A' && b <= 'Z') b = static_cast<unsigned char>(b + 32);
+            if (a != b) break;
+            ++i;
+        }
+        if (i == nlen) return true;
+    }
+    return false;
+}
+
+
+static bool isCallApp(const char* id) {
+    if (!id) return false;
+    static const char* const apps[] = {
+        "com.apple.mobilephone",
+        "com.apple.facetime",
+        "com.vng.zalo",
+        "com.facebook.Messenger",
+        "ph.telegra.Telegraph",
+        "com.viber",
+        "net.whatsapp.WhatsApp"
+    };
+    for (const char* app : apps) {
+        if (strcmp(id, app) == 0) return true;
+    }
+    return false;
+}
+
+
+bool isIncomingCall(const Notice& notice) {
+    const bool hasReject =
+        containsInsensitive(notice.title, "nhỡ") ||
+        containsInsensitive(notice.message, "nhỡ") ||
+        containsInsensitive(notice.title, "Nhỡ") ||
+        containsInsensitive(notice.message, "Nhỡ") ||
+        containsInsensitive(notice.title, "missed") ||
+        containsInsensitive(notice.message, "missed") ||
+        containsInsensitive(notice.title, "ended") ||
+        containsInsensitive(notice.message, "ended") ||
+        containsInsensitive(notice.title, "kết thúc") ||
+        containsInsensitive(notice.message, "kết thúc") ||
+        containsInsensitive(notice.title, "Kết thúc") ||
+        containsInsensitive(notice.message, "Kết thúc");
+    if (hasReject) return false;
+    if (notice.category == 1) return true;
+    if (!isCallApp(notice.app)) return false;
+    static const char* const callTerms[] = {
+        "cuộc gọi", "Cuộc gọi",
+        "đang gọi", "Đang gọi",
+        "incoming call", "audio call", "video call", "voice call", "calling"
+    };
+    for (const char* term : callTerms) {
+        if (containsInsensitive(notice.title, term) || containsInsensitive(notice.message, term)) return true;
+    }
+    return false;
+}
+
+static bool extractDistance(const char* text, uint32_t& metres, char (&display)[32], bool& wholeTextIsDistance) {
+    wholeTextIsDistance = false;
+    if (!text || !text[0]) return false;
+    for (const char* p = text; *p; ++p) {
+        if (*p < '0' || *p > '9') continue;
+        // Avoid matching numbers embedded inside words (e.g. "Q10", "QL1A").
+        if (p > text) {
+            const unsigned char prev = static_cast<unsigned char>(p[-1]);
+            if ((prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') || (prev >= '0' && prev <= '9')) continue;
+        }
+        const char* start = p;
+        double value = 0.0;
+        while (*p >= '0' && *p <= '9') {
+            value = value * 10.0 + double(*p - '0');
+            ++p;
+        }
+        if ((*p == '.' || *p == ',') && p[1] >= '0' && p[1] <= '9') {
+            ++p;
+            double frac = 0.1;
+            while (*p >= '0' && *p <= '9') {
+                value += double(*p - '0') * frac;
+                frac *= 0.1;
+                ++p;
+            }
+        }
+        const char* numEnd = p;
+        while (*p == ' ' || *p == '\t') ++p;
+        double factor = 0.0;
+        const char* unit = nullptr;
+        size_t unitLen = 0;
+        auto matchUnit = [&](const char* u, double f) {
+            const size_t l = strlen(u);
+            for (size_t i = 0; i < l; ++i) {
+                unsigned char a = static_cast<unsigned char>(p[i]);
+                unsigned char b = static_cast<unsigned char>(u[i]);
+                if (a >= 'A' && a <= 'Z') a = static_cast<unsigned char>(a + 32);
+                if (a != b) return false;
+            }
+            const unsigned char next = static_cast<unsigned char>(p[l]);
+            if ((next >= 'a' && next <= 'z') || (next >= 'A' && next <= 'Z') || (next >= '0' && next <= '9')) return false;
+            factor = f; unit = u; unitLen = l;
+            return true;
+        };
+        if (matchUnit("km", 1000.0) || matchUnit("mét", 1.0) || matchUnit("m", 1.0) ||
+            matchUnit("ft", 0.3048) || matchUnit("mi", 1609.344) || matchUnit("yd", 0.9144)) {
+            const double m = value * factor;
+            if (m < 0.0 || m > 500000.0) continue;
+            metres = static_cast<uint32_t>(m + 0.5);
+            // Copy clean display string "<number> <unit>"
+            size_t numLen = static_cast<size_t>(numEnd - start);
+            if (numLen > 12) numLen = 12;
+            const char* prettyUnit = strcmp(unit, "mét") == 0 ? "m" : unit;
+            snprintf(display, sizeof(display), "%.*s %s", int(numLen), start, prettyUnit);
+            // Check if the whole string was essentially just this distance token
+            const char* lead = text;
+            while (*lead == ' ' || *lead == '\t' || *lead == '\n' || *lead == '\r') ++lead;
+            const char* trail = p + unitLen;
+            while (*trail == ' ' || *trail == '\t' || *trail == '\n' || *trail == '\r' || *trail == '.' || *trail == '-') ++trail;
+            wholeTextIsDistance = (lead == start && *trail == 0);
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool hasAnyTerm(const char* a, const char* b, const char* const* terms, size_t n) {
+    for (size_t i = 0; i < n; ++i) {
+        if (containsInsensitive(a, terms[i]) || containsInsensitive(b, terms[i])) return true;
+    }
+    return false;
+}
+
+static bool classifyNavManeuver(const char* a, const char* b, uint8_t& out) {
+    static const char* const leftTerms[] = {"trái", "Trái", "left"};
+    static const char* const rightTerms[] = {"phải", "Phải", "right"};
+    const bool left = hasAnyTerm(a, b, leftTerms, 3);
+    const bool right = hasAnyTerm(a, b, rightTerms, 3);
+
+    static const char* const arriveTerms[] = {"đến nơi", "Đến nơi", "đích", "Đích", "arrived", "destination"};
+    if (hasAnyTerm(a, b, arriveTerms, 6)) { out = 6; return true; }
+
+    static const char* const uTurnTerms[] = {"quay đầu", "Quay đầu", "u-turn", "u turn"};
+    if (hasAnyTerm(a, b, uTurnTerms, 4)) { out = 5; return true; }
+
+    static const char* const roundTerms[] = {"vòng xuyến", "Vòng xuyến", "bùng binh", "Bùng binh", "roundabout", "rotary"};
+    if (hasAnyTerm(a, b, roundTerms, 6)) {
+        out = left ? 15 : right ? 16 : 14;
+        return true;
+    }
+
+    static const char* const sharpLeft[] = {"rẽ gắt trái", "ngoặt trái", "sharp left"};
+    if (hasAnyTerm(a, b, sharpLeft, 3)) { out = 7; return true; }
+    static const char* const sharpRight[] = {"rẽ gắt phải", "ngoặt phải", "sharp right"};
+    if (hasAnyTerm(a, b, sharpRight, 3)) { out = 8; return true; }
+
+    static const char* const slightLeft[] = {"chếch trái", "slight left"};
+    if (hasAnyTerm(a, b, slightLeft, 2)) { out = 3; return true; }
+    static const char* const slightRight[] = {"chếch phải", "slight right"};
+    if (hasAnyTerm(a, b, slightRight, 2)) { out = 4; return true; }
+
+    static const char* const exitTerms[] = {"ra nhánh", "lối ra", "exit", "ramp"};
+    if (hasAnyTerm(a, b, exitTerms, 4) && (left || right)) { out = left ? 12 : 13; return true; }
+
+    static const char* const mergeTerms[] = {"nhập làn", "merge"};
+    if (hasAnyTerm(a, b, mergeTerms, 2)) { out = 11; return true; }
+
+    static const char* const keepLeft[] = {"giữ bên trái", "đi bên trái", "keep left"};
+    if (hasAnyTerm(a, b, keepLeft, 3)) { out = 9; return true; }
+    static const char* const keepRight[] = {"giữ bên phải", "đi bên phải", "keep right"};
+    if (hasAnyTerm(a, b, keepRight, 3)) { out = 10; return true; }
+
+    static const char* const turnLeft[] = {"rẽ trái", "Rẽ trái", "quẹo trái", "Quẹo trái", "turn left"};
+    if (hasAnyTerm(a, b, turnLeft, 5)) { out = 1; return true; }
+    static const char* const turnRight[] = {"rẽ phải", "Rẽ phải", "quẹo phải", "Quẹo phải", "turn right"};
+    if (hasAnyTerm(a, b, turnRight, 5)) { out = 2; return true; }
+
+    static const char* const straightTerms[] = {"đi thẳng", "Đi thẳng", "tiếp tục", "Tiếp tục", "continue", "head ", "straight", "proceed"};
+    if (hasAnyTerm(a, b, straightTerms, 8)) { out = 0; return true; }
+
+    if (left) { out = 1; return true; }
+    if (right) { out = 2; return true; }
+    return false;
+}
+
+bool parseNavNotice(const Notice& notice, NavCue& out) {
+    out = NavCue{};
+    if (!isGoogleMaps(notice.app) && strcmp(notice.app, "com.apple.Maps") != 0) return false;
+    static const char* const nonNavTerms[] = {
+        "đánh giá", "Đánh giá", "rate ", "review",
+        "chia sẻ vị trí", "timeline", "dòng thời gian",
+        "lưu địa điểm"
+    };
+    if (hasAnyTerm(notice.title, notice.message, nonNavTerms, 8)) return false;
+
+    bool titleIsDist = false, msgIsDist = false;
+    bool hasDist = extractDistance(notice.title, out.distanceMetres, out.distanceText, titleIsDist);
+    if (!hasDist) hasDist = extractDistance(notice.message, out.distanceMetres, out.distanceText, msgIsDist);
+
+    uint8_t maneuver = 0;
+    const bool hasManeuver = classifyNavManeuver(notice.title, notice.message, maneuver);
+    if (!hasDist && !hasManeuver) return false;
+    out.maneuver = hasManeuver ? maneuver : 0;
+
+    if (titleIsDist && notice.message[0]) {
+        strlcpy(out.instruction, notice.message, sizeof(out.instruction));
+    } else if (msgIsDist && notice.title[0]) {
+        strlcpy(out.instruction, notice.title, sizeof(out.instruction));
+    } else if (notice.title[0] && notice.message[0]) {
+        snprintf(out.instruction, sizeof(out.instruction), "%s - %s", notice.title, notice.message);
+    } else if (notice.message[0]) {
+        strlcpy(out.instruction, notice.message, sizeof(out.instruction));
+    } else {
+        strlcpy(out.instruction, notice.title, sizeof(out.instruction));
+    }
+    trimUtf8(out.instruction, sizeof(out.instruction));
+    out.valid = true;
+    return true;
 }
 
 bool isDismissAction(uint8_t category, const char* label) {

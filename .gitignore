@@ -7,3 +7,8 @@ ios/**/.build/
 ios/**/DerivedData/
 ios/**/*.xcuserstate
 ios/**/xcuserdata/
+.DS_Store
+**/.DS_Store
+tmp/
+output/pdf/
+output/imagegen/

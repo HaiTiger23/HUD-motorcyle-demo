@@ -85,6 +85,82 @@ actor HUDBackgroundMap {
         }
     }
 
+    private nonisolated static func tileCoordinates(for coordinate: CLLocationCoordinate2D, zoom: Int) -> (x: Int, y: Int) {
+        let lat = min(85.05, max(-85.05, coordinate.latitude))
+        let n = Double(1 << zoom)
+        let x = Int(floor((coordinate.longitude + 180.0) / 360.0 * n))
+        let rad = lat * .pi / 180.0
+        let y = Int(floor((1.0 - log(tan(rad) + 1.0 / cos(rad)) / .pi) / 2.0 * n))
+        let limit = 1 << zoom
+        return (((x % limit) + limit) % limit, max(0, min(limit - 1, y)))
+    }
+
+    /// Pre-warms the disk URLCache along a route corridor so the HUD keeps rendering maps in tunnels or dead zones.
+    func prefetchCorridor(coordinates: [CLLocationCoordinate2D], zoom: Int = 16, maxTiles: Int = 80) async -> Int {
+        guard coordinates.count >= 2 else { return 0 }
+        struct TileKey: Hashable { let x: Int; let y: Int }
+        var targets: [TileKey] = []
+        var seen = Set<TileKey>()
+        var lastPoint: CLLocation?
+        let limit = 1 << zoom
+        for coordinate in coordinates {
+            let point = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
+            if let lastPoint, point.distance(from: lastPoint) < 150 { continue }
+            lastPoint = point
+            let center = Self.tileCoordinates(for: coordinate, zoom: zoom)
+            for dy in -1...1 {
+                for dx in -1...1 {
+                    let tx = ((center.x + dx) % limit + limit) % limit
+                    let ty = max(0, min(limit - 1, center.y + dy))
+                    let key = TileKey(x: tx, y: ty)
+                    if seen.insert(key).inserted {
+                        targets.append(key)
+                        if targets.count >= maxTiles { break }
+                    }
+                }
+                if targets.count >= maxTiles { break }
+            }
+            if targets.count >= maxTiles { break }
+        }
+        var fetched = 0
+        let source: Source = preferFranceUntil > Date() ? .france : .standard
+        let cache = Self.session.configuration.urlCache
+        var pending: [URL] = []
+        for tile in targets {
+            let url = source.tileURL(zoom: zoom, x: tile.x, y: tile.y)
+            if cache?.cachedResponse(for: URLRequest(url: url)) != nil { continue }
+            pending.append(url)
+        }
+        var index = 0
+        while index < pending.count && !Task.isCancelled {
+            let batch = Array(pending[index..<min(pending.count, index + 2)])
+            index += batch.count
+            let count = await withTaskGroup(of: Int.self) { group in
+                for url in batch {
+                    group.addTask {
+                        var request = URLRequest(url: url)
+                        request.cachePolicy = .returnCacheDataElseLoad
+                        do {
+                            let (data, response) = try await Self.session.data(for: request)
+                            guard (response as? HTTPURLResponse)?.statusCode == 200,
+                                  response.mimeType == "image/png", data.count <= 1_048_576 else { return 0 }
+                            return 1
+                        } catch { return 0 }
+                    }
+                }
+                var total = 0
+                for await n in group { total += n }
+                return total
+            }
+            fetched += count
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        await MainActor.run {
+            HUDDiagnostics.record("HUD offline tiles: prefetched=\(fetched)/\(pending.count) (total=\(targets.count))")
+        }
+        return fetched
+    }
+
     private nonisolated static func load(center: CLLocationCoordinate2D, distance: Double,
                                          size: CGSize, light: Bool, source: Source) async throws -> HUDMapBase {
         let latitude = min(85.05, max(-85.05, center.latitude))
@@ -106,12 +182,23 @@ actor HUDBackgroundMap {
                     let wrappedX = (x % tileCount + tileCount) % tileCount
                     let url = source.tileURL(zoom: zoom, x: wrappedX, y: y)
                     group.addTask {
-                        let (data, response) = try await session.data(from: url)
-                        guard (response as? HTTPURLResponse)?.statusCode == 200,
-                              response.mimeType == "image/png", data.count <= 1_048_576 else {
-                            throw URLError(.badServerResponse)
+                        let req = URLRequest(url: url)
+                        do {
+                            let (data, response) = try await session.data(for: req)
+                            guard (response as? HTTPURLResponse)?.statusCode == 200,
+                                  response.mimeType == "image/png", data.count <= 1_048_576 else {
+                                throw URLError(.badServerResponse)
+                            }
+                            return Tile(x: x, y: y, data: data)
+                        } catch {
+                            // Tunnel / dead-zone fallback: serve the pre-cached tile if present.
+                            if let cached = session.configuration.urlCache?.cachedResponse(for: req),
+                               cached.data.count <= 1_048_576,
+                               cached.response.mimeType == "image/png" {
+                                return Tile(x: x, y: y, data: cached.data)
+                            }
+                            throw error
                         }
-                        return Tile(x: x, y: y, data: data)
                     }
                 }
             }

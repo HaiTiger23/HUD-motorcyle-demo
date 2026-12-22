@@ -26,6 +26,7 @@ struct AiHistoryView {
 };
 void aiVoiceHistoryRead(AiHistoryView& history);
 bool aiVoiceHistoryControl(uint8_t action,uint8_t index=0); // 0 refresh, 1 choose
+bool aiVoiceQuickPoiControl(uint8_t poiIndex); // 0 fuel, 1 EV charge, 2 cafe
 bool aiVoiceBegin(); // Wire already initialized; never installs another I2C driver.
 void aiVoiceAttach(NimBLEServer* server, NimBLEService* service);
 void aiVoiceReset();
@@ -45,4 +46,5 @@ void aiVoiceReplyTool(const AiToolRequest& request,bool success,const char* text
 void aiVoiceToolTick();
 bool aiVoiceSetSpeakerVolume(uint8_t volume);
 bool aiVoiceTestSpeaker();
+bool aiVoicePlayTone(uint8_t pattern); // 0 test, 1 turn200m, 2 turn50m, 3 warn, 4 call
 bool aiVoiceSpeakerBusy();

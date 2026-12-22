@@ -84,6 +84,54 @@ public enum HUDNavigationIntent {
         }
     }
 }
+public struct HUDQuickPOIRequest: Equatable {
+    public let session: UInt32
+    public let index: Int
+    public var query: String {
+        switch index {
+        case 0: return "trạm xăng"
+        case 1: return "trạm sạc xe điện"
+        default: return "quán cà phê"
+        }
+    }
+    public init?(_ data: Data) {
+        guard data.count == 6, data[0] == 0x57, data[5] < 3 else { return nil }
+        let id = (0..<4).reduce(UInt32(0)) { $0 | UInt32(data[$1 + 1]) << ($1 * 8) }
+        guard id != 0 else { return nil }
+        session = id; index = Int(data[5])
+    }
+}
+public enum HUDTurnCue: Equatable {
+    case approach200m, imminent50m, arrived
+}
+public struct HUDTurnCueTracker {
+    private var lastStepEnd: Double = -1
+    private var stage: Int = 0
+    public init() {}
+    public mutating func reset() { lastStepEnd = -1; stage = 0 }
+    public mutating func update(stepEnd: Double, distanceToTurn: Double, maneuver: UInt8) -> HUDTurnCue? {
+        guard stepEnd.isFinite, distanceToTurn.isFinite, distanceToTurn >= 0 else { return nil }
+        if abs(stepEnd - lastStepEnd) > 5 {
+            lastStepEnd = stepEnd
+            stage = 0
+        }
+        if maneuver == 6 && distanceToTurn <= 30 && stage < 3 {
+            stage = 3
+            return .arrived
+        }
+        if maneuver != 0 && maneuver != 6 {
+            if distanceToTurn <= 65 && distanceToTurn >= 10 && stage < 2 {
+                stage = 2
+                return .imminent50m
+            }
+            if distanceToTurn <= 230 && distanceToTurn > 100 && stage < 1 {
+                stage = 1
+                return .approach200m
+            }
+        }
+        return nil
+    }
+}
 public struct HUDHistoryRequest {
     public let action: UInt8, index: Int
     public let session: UInt32, token: UInt32
@@ -181,6 +229,17 @@ public enum HUDWire {
         return data
     }
 
+    public static func safety(limitKmh: Int, cameraMetres: Int?, overspeed: Bool,
+                              cameraWarning: Bool, limitIsOSM: Bool,
+                              alertTone: UInt8, alertSeq: UInt8,
+                              limitIsEstimated: Bool = false, hazardKind: UInt8 = 0) -> Data {
+        let limit = UInt8(max(0, min(250, limitKmh)))
+        let cam: UInt16 = cameraMetres.map { UInt16(max(0, min(2000, $0))) } ?? 0xFFFF
+        let flags: UInt8 = (overspeed ? 1 : 0) | (cameraWarning ? 2 : 0) | (limitIsOSM ? 4 : 0) | (limitIsEstimated ? 8 : 0)
+        let tone: UInt8 = alertTone <= 4 ? alertTone : 0
+        let kind: UInt8 = hazardKind <= 6 ? hazardKind : 0
+        return Data([5, limit, UInt8(cam & 0xFF), UInt8(cam >> 8), flags, tone, alertSeq, kind])
+    }
     public static func speedKmh(metresPerSecond: Double, accuracy: Double, speedAccuracy: Double, age: Double) -> Double? {
         guard metresPerSecond.isFinite, metresPerSecond >= 0, metresPerSecond <= 300/3.6,
               accuracy >= 0, accuracy <= 25, speedAccuracy >= 0, speedAccuracy <= 3, abs(age) <= 5 else { return nil }

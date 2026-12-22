@@ -8,6 +8,7 @@ void navStreamReset();
 // Called only from the LVGL/main thread. Published storage stays valid until
 // the next take; old LVGL image caches must be dropped before then.
 bool navStreamTake(const uint8_t*& bytes, size_t& size, uint32_t& frame, hudnav::MapMotion& motion);
+bool navStreamHasClearPending();
 void navStreamPrintStatus();
 bool navStreamExternalGuidance();
 int navStreamSpeedTenths(); // -1 when unavailable or older than 5 seconds.
@@ -25,7 +26,11 @@ struct TripInfo : hudnav::TripSummary {
 };
 struct WeatherInfo {
     bool valid = false;
-    uint32_t receivedAt = 0;
+    // Older than 3 h: the temperature is still the last known one, but the rain
+    // forecast is no longer trustworthy and has been cleared by navStreamWeather().
+    bool stale = false;
+    uint32_t receivedAt = 0;        // millis() minus the age reported by the phone
+    bool rainKnown = true;           // false: only the temperature is reliable (no rain outlook)
     uint8_t rainChance = 0;          // max % over the next 3 hours
     uint16_t rainInMinutes = 0xFFFF; // first likely-rain hour, minutes from now
     int16_t tempTenths = 0;
@@ -35,6 +40,12 @@ struct WeatherInfo {
 struct TodayDistance { bool valid = false; uint32_t metres = 0, dayKey = 0; };
 bool navStreamToday(TodayDistance& out);
 bool navStreamTrip(TripInfo& out);
+struct SafetyInfo : hudnav::SafetySummary {
+    bool valid = false;
+    uint32_t receivedAt = 0;
+};
+bool navStreamSafety(SafetyInfo& out);
+uint8_t navStreamTakeAlertTone();
 bool navStreamWeather(WeatherInfo& out);
 // A wallpaper JPEG (320x240) received from the phone, copied into out. UI thread only.
 bool navStreamTakeWallpaper(uint8_t* out, size_t capacity, size_t& size);

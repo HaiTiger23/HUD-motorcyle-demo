@@ -69,6 +69,8 @@ import PhotosUI
     @State private var hardwareDraft = HUDHardwareSettings()
     @State private var enteringPIN = false
     @State private var pinText = ""
+    @State private var showingPinHazard = false
+    @State private var showingHazardImporter = false
     private let colors: [Color] = [Color(red: 0.25, green: 0.85, blue: 0.96), .mint, .orange, .pink,
         Color(red: 0, green: 0.41, blue: 0.66), Color(red: 0, green: 0.48, blue: 0.31),
         Color(red: 0.6, green: 0.31, blue: 0), Color(red: 0.64, green: 0.15, blue: 0.4)]
@@ -132,6 +134,85 @@ import PhotosUI
                     Button("Nghe thử", systemImage: "play.circle") { bluetooth.testSpeaker() }
                         .disabled(bluetooth.voiceActive)
                 }.disabled(!hardwareEditable)
+
+                Section {
+                    Picker("Loại phương tiện", selection: $navigation.vehicleClass) {
+                        ForEach(VNVehicleClass.allCases) { v in
+                            Text(v.displayName).tag(v)
+                        }
+                    }
+                    Toggle("Dữ liệu tốc độ & biển báo VN (Offline)", isOn: $navigation.osmSafetyEnabled)
+                    if !navigation.offlineSafetySummary.isEmpty {
+                        Text(navigation.offlineSafetySummary)
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Toggle("Suy luận theo Luật 38/2024/TT-BGTVT", isOn: $navigation.vietnamLawEnabled)
+                    Picker("Giới hạn mặc định (dự phòng)", selection: $navigation.manualSpeedLimitKmh) {
+                        Text("Tắt").tag(0)
+                        ForEach([40, 50, 60, 70, 80], id: \.self) { limit in
+                            Text("\(limit) km/h").tag(limit)
+                        }
+                    }
+                    Toggle("Bíp sắp rẽ trên loa HUD", isOn: $navigation.turnBeepEnabled)
+                    Toggle("Đọc chỉ đường & cảnh báo tiếng Việt", isOn: $navigation.voiceGuidanceEnabled)
+                    Button("Ghim điểm cảnh báo tại đây", systemImage: "mappin.and.ellipse") {
+                        showingPinHazard = true
+                    }
+                    Button("Nhập file GPX / JSON / CSV", systemImage: "square.and.arrow.down") {
+                        showingHazardImporter = true
+                    }
+                    NavigationLink {
+                        CustomHazardsListView(navigation: navigation)
+                    } label: {
+                        LabeledContent("Điểm cảnh báo đã lưu", value: "\(navigation.customHazards.count)")
+                    }
+                    if !navigation.hazardImportStatus.isEmpty {
+                        Text(navigation.hazardImportStatus).font(.caption).foregroundStyle(.secondary)
+                    }
+                    if let home = navigation.homePlace {
+                        HStack {
+                            LabeledContent("Nhà", value: home.name)
+                            Button("Xóa", role: .destructive) { navigation.clearHome() }.buttonStyle(.borderless)
+                        }
+                    } else {
+                        LabeledContent("Nhà", value: "Chưa đặt")
+                    }
+                    if let work = navigation.workPlace {
+                        HStack {
+                            LabeledContent("Công ty", value: work.name)
+                            Button("Xóa", role: .destructive) { navigation.clearWork() }.buttonStyle(.borderless)
+                        }
+                    } else {
+                        LabeledContent("Công ty", value: "Chưa đặt")
+                    }
+                } header: { Text("Cảnh báo & Dẫn đường") }
+                footer: { Text("Ưu tiên biển giới hạn & camera từ gói OSM Việt Nam offline và điểm bạn tự ghim. Khi đường chưa gắn biển, app tự suy luận theo Thông tư 38/2024/TT-BGTVT (viền vàng trên HUD). Dữ liệu mang tính tham khảo.") }
+                .onChange(of: navigation.vehicleClass) { _, _ in navigation.saveSafetySettings() }
+                .onChange(of: navigation.vietnamLawEnabled) { _, _ in navigation.saveSafetySettings() }
+                .onChange(of: navigation.manualSpeedLimitKmh) { _, _ in navigation.saveSafetySettings() }
+                .onChange(of: navigation.osmSafetyEnabled) { _, _ in navigation.saveSafetySettings() }
+                .onChange(of: navigation.turnBeepEnabled) { _, _ in navigation.saveSafetySettings() }
+                .onChange(of: navigation.voiceGuidanceEnabled) { _, _ in navigation.saveSafetySettings() }
+                .sheet(isPresented: $showingPinHazard) {
+                    PinHazardSheet(navigation: navigation)
+                }
+                .fileImporter(
+                    isPresented: $showingHazardImporter,
+                    allowedContentTypes: [
+                        UTType(filenameExtension: "gpx") ?? .xml,
+                        UTType(filenameExtension: "geojson") ?? .json,
+                        .json,
+                        .commaSeparatedText,
+                        .plainText
+                    ],
+                    allowsMultipleSelection: false
+                ) { result in
+                    if case .success(let urls) = result, let url = urls.first {
+                        navigation.importCustomHazards(from: url)
+                    } else if case .failure = result {
+                        navigation.hazardImportStatus = "Không thể mở file đã chọn."
+                    }
+                }
 
                 Section {
                     NavigationLink {
@@ -205,6 +286,7 @@ import PhotosUI
             .onAppear {
                 draft = bluetooth.settings; hardwareDraft = bluetooth.hardware
                 if let c = bluetooth.wallpaperColor { clockColor = Color(rgb: c) }
+                navigation.preloadOfflineSafety()
             }
         }
     }
@@ -569,6 +651,7 @@ final class PlaceCompleter: NSObject, ObservableObject, MKLocalSearchCompleterDe
     @State private var confirmingStop = false
     @State private var pickedPoint: CLLocationCoordinate2D?
     @State private var selectedFeature: MapFeature?
+    @State private var showingPinHazard = false
     @StateObject private var completer = PlaceCompleter()
     @State private var position: MapCameraPosition = .userLocation(followsHeading: false, fallback: .automatic)
     @FocusState private var searchFocused: Bool
@@ -591,6 +674,37 @@ final class PlaceCompleter: NSObject, ObservableObject, MKLocalSearchCompleterDe
     }
     static func turnMirrored(_ code: Int) -> Bool { code == 9 || code == 15 }
 
+    static func hazardSymbol(_ kind: VNHazardKind) -> String {
+        switch kind {
+        case .speedCamera: return "camera.fill"
+        case .redLightCamera: return "exclamationmark.octagon.fill"
+        case .railway: return "tram.fill"
+        case .tollBooth: return "dongsign.circle.fill"
+        case .schoolZone: return "figure.walk"
+        case .danger: return "exclamationmark.triangle.fill"
+        case .none: return "exclamationmark.circle.fill"
+        }
+    }
+
+    static func hazardColor(_ kind: VNHazardKind) -> Color {
+        switch kind {
+        case .speedCamera, .redLightCamera: return .red
+        case .railway, .schoolZone: return Color(red: 0.85, green: 0.47, blue: 0.02)
+        case .tollBooth: return .blue
+        case .danger: return .orange
+        case .none: return .gray
+        }
+    }
+
+    static func sourceBadge(_ source: VNLimitSource) -> String {
+        switch source {
+        case .explicitSign: return "OSM"
+        case .vietnamLaw: return "38/2024"
+        case .manual: return "MĐ"
+        case .none: return ""
+        }
+    }
+
     var body: some View {
         MapReader { proxy in
             Map(position: $position, selection: $selectedFeature) {
@@ -610,9 +724,49 @@ final class PlaceCompleter: NSObject, ObservableObject, MKLocalSearchCompleterDe
                 } else if let pickedPoint {
                     Marker("Điểm đã chọn", coordinate: pickedPoint)
                 }
+                ForEach(navigation.visibleSpeedBadges) { badge in
+                    Annotation("", coordinate: CLLocationCoordinate2D(latitude: badge.lat, longitude: badge.lon), anchor: .center) {
+                        Text("\(badge.limitKmh)")
+                            .font(.system(size: 11, weight: .heavy, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.black)
+                            .frame(width: 26, height: 26)
+                            .background(.white, in: Circle())
+                            .overlay(Circle().stroke(Color.red, lineWidth: 3))
+                            .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
+                            .allowsHitTesting(false)
+                    }
+                    .annotationTitles(.hidden)
+                }
+                ForEach(navigation.visibleMapHazards) { hazard in
+                    Annotation("", coordinate: CLLocationCoordinate2D(latitude: hazard.lat, longitude: hazard.lon), anchor: .center) {
+                        VStack(spacing: 1) {
+                            Image(systemName: Self.hazardSymbol(hazard.kind))
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 26, height: 26)
+                                .background(Self.hazardColor(hazard.kind), in: Circle())
+                                .overlay(Circle().stroke(Color.white, lineWidth: hazard.isCustom ? 2.5 : 1.5))
+                                .shadow(color: .black.opacity(0.28), radius: 2, y: 1)
+                            if hazard.maxspeedKmh > 0 {
+                                Text("\(hazard.maxspeedKmh)")
+                                    .font(.system(size: 8, weight: .heavy))
+                                    .foregroundStyle(.black)
+                                    .padding(.horizontal, 3)
+                                    .background(.white, in: Capsule())
+                                    .overlay(Capsule().stroke(Color.red, lineWidth: 1))
+                            }
+                        }
+                        .allowsHitTesting(false)
+                    }
+                    .annotationTitles(.hidden)
+                }
             }
             .mapStyle(.standard)
             .mapControls { MapUserLocationButton(); MapCompass() }
+            .onMapCameraChange(frequency: .onEnd) { context in
+                navigation.refreshMapAnnotations(for: context.region)
+            }
             .onTapGesture { point in
                 if searchFocused { searchFocused = false; return }
                 guard !navigation.navigating, !showingRoute, let coordinate = proxy.convert(point, from: .local) else { return }
@@ -621,7 +775,13 @@ final class PlaceCompleter: NSObject, ObservableObject, MKLocalSearchCompleterDe
         }
         .safeAreaInset(edge: .top) { topBar }
         .safeAreaInset(edge: .bottom) { bottomCard.padding(.horizontal, 10).padding(.bottom, 8) }
-        .task { navigation.requestLocation() }
+        .task {
+            navigation.requestLocation()
+            navigation.preloadOfflineSafety()
+        }
+        .sheet(isPresented: $showingPinHazard) {
+            PinHazardSheet(navigation: navigation)
+        }
         .onChange(of: navigation.plannedRoute) { _, route in
             guard let route, !navigation.navigating else { return }
             let rect = route.polyline.boundingMapRect
@@ -642,6 +802,14 @@ final class PlaceCompleter: NSObject, ObservableObject, MKLocalSearchCompleterDe
             guard !navigation.navigating, !showingRoute else { return }
             MKMapItemRequest(feature: feature).getMapItem { item, _ in
                 Task { @MainActor in if let item { choose(item) } }
+            }
+        }
+        .onChange(of: navigation.currentCoordinate != nil) { _, hasCoord in
+            if hasCoord, navigation.lastMapRegion == nil, let coord = navigation.currentCoordinate {
+                navigation.refreshMapAnnotations(for: MKCoordinateRegion(
+                    center: coord,
+                    span: MKCoordinateSpan(latitudeDelta: 0.02, longitudeDelta: 0.02)
+                ))
             }
         }
         .onChange(of: navigation.importVersion) { _, _ in pickedPoint = nil; showingRoute = true }
@@ -686,7 +854,49 @@ final class PlaceCompleter: NSObject, ObservableObject, MKLocalSearchCompleterDe
                     .padding(.horizontal, 12).padding(.vertical, 7)
                     .background(.regularMaterial, in: Capsule())
                 }.buttonStyle(.plain)
+                if navigation.upcomingHazardKind != .none, let metres = navigation.upcomingCameraMetres {
+                    HStack(spacing: 4) {
+                        Image(systemName: Self.hazardSymbol(navigation.upcomingHazardKind))
+                            .font(.caption.bold())
+                        Text("\(navigation.upcomingHazardKind.shortBadge) · \(metres) m")
+                            .font(.caption.bold().monospacedDigit())
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 9).padding(.vertical, 6)
+                    .background(Self.hazardColor(navigation.upcomingHazardKind), in: Capsule())
+                    .shadow(color: .black.opacity(0.2), radius: 2, y: 1)
+                }
                 Spacer()
+                if navigation.activeSpeedLimitKmh > 0 {
+                    VStack(spacing: 1) {
+                        Text("\(navigation.activeSpeedLimitKmh)")
+                            .font(.system(size: 16, weight: .heavy, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(navigation.overspeeding ? .white : .black)
+                            .frame(width: 44, height: 44)
+                            .background(navigation.overspeeding ? Color.red : Color.white, in: Circle())
+                            .overlay(Circle().stroke(navigation.activeLimitSource == .explicitSign ? Color.red : navigation.activeLimitSource == .vietnamLaw ? Color.orange : Color.secondary, lineWidth: 4.5))
+                            .shadow(color: .black.opacity(0.2), radius: 3, y: 1)
+                        let tag = Self.sourceBadge(navigation.activeLimitSource)
+                        if !tag.isEmpty {
+                            Text(tag)
+                                .font(.system(size: 8, weight: .bold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 4).padding(.vertical, 1)
+                                .background(navigation.activeLimitSource == .explicitSign ? Color.red : navigation.activeLimitSource == .vietnamLaw ? Color.orange : Color.secondary, in: Capsule())
+                        }
+                    }
+                    .accessibilityLabel("Giới hạn \(navigation.activeSpeedLimitKmh) km/h (\(navigation.activeLimitSource.label))")
+                }
+                Button { showingPinHazard = true } label: {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.orange)
+                        .padding(8)
+                        .background(.regularMaterial, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Ghim điểm cảnh báo tại đây")
             }
             if !navigation.importStatus.isEmpty && !navigation.navigating {
                 HStack {
@@ -725,6 +935,31 @@ final class PlaceCompleter: NSObject, ObservableObject, MKLocalSearchCompleterDe
                 }
             }
             .padding(12).background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 14))
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    poiChip("Nhà", icon: "house.fill", tint: .blue) {
+                        if let home = navigation.homePlace { choose(home.mapItem) }
+                        else {
+                            navigation.importStatus = "Chọn 1 địa điểm rồi bấm Đặt làm Nhà"
+                            Task { try? await Task.sleep(for: .seconds(3)); if navigation.importStatus.contains("Đặt làm Nhà") { navigation.importStatus = "" } }
+                        }
+                    }
+                    poiChip("Công ty", icon: "briefcase.fill", tint: .indigo) {
+                        if let work = navigation.workPlace { choose(work.mapItem) }
+                        else {
+                            navigation.importStatus = "Chọn 1 địa điểm rồi bấm Đặt làm Công ty"
+                            Task { try? await Task.sleep(for: .seconds(3)); if navigation.importStatus.contains("Đặt làm Công ty") { navigation.importStatus = "" } }
+                        }
+                    }
+                    poiChip("Xăng", icon: "fuelpump.fill", tint: .orange) { runQuickPOI("trạm xăng") }
+                    poiChip("Sạc", icon: "bolt.car.fill", tint: .green) { runQuickPOI("trạm sạc xe điện") }
+                    poiChip("Cà phê", icon: "cup.and.saucer.fill", tint: .brown) { runQuickPOI("quán cà phê") }
+                    poiChip("ATM", icon: "banknote.fill", tint: .teal) { runQuickPOI("ATM") }
+                    poiChip("Đỗ xe", icon: "parkingsign.circle.fill", tint: .cyan) { runQuickPOI("bãi đỗ xe") }
+                    poiChip("Y tế", icon: "cross.case.fill", tint: .red) { runQuickPOI("bệnh viện nhà thuốc") }
+                }
+            }
 
             if searchExpanded {
                 ScrollView {
@@ -789,7 +1024,40 @@ final class PlaceCompleter: NSObject, ObservableObject, MKLocalSearchCompleterDe
                 choose(item)
             } label: { primaryLabel("Chỉ đường", icon: "arrow.triangle.turn.up.right.diamond.fill") }
                 .buttonStyle(.borderedProminent)
+            HStack(spacing: 8) {
+                Button {
+                    let item = MKMapItem(placemark: MKPlacemark(coordinate: coordinate)); item.name = "Nhà"
+                    navigation.setHome(item)
+                    navigation.importStatus = "Đã lưu làm Nhà"
+                    Task { try? await Task.sleep(for: .seconds(2)); if navigation.importStatus == "Đã lưu làm Nhà" { navigation.importStatus = "" } }
+                } label: { Label("Đặt làm Nhà", systemImage: "house.fill").font(.caption).frame(maxWidth: .infinity) }
+                    .buttonStyle(.bordered)
+                Button {
+                    let item = MKMapItem(placemark: MKPlacemark(coordinate: coordinate)); item.name = "Công ty"
+                    navigation.setWork(item)
+                    navigation.importStatus = "Đã lưu làm Công ty"
+                    Task { try? await Task.sleep(for: .seconds(2)); if navigation.importStatus == "Đã lưu làm Công ty" { navigation.importStatus = "" } }
+                } label: { Label("Đặt làm Công ty", systemImage: "briefcase.fill").font(.caption).frame(maxWidth: .infinity) }
+                    .buttonStyle(.bordered)
+            }
         }
+    }
+
+    private func poiChip(_ title: String, icon: String, tint: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 11).padding(.vertical, 7)
+                .background(Color(.tertiarySystemFill), in: Capsule())
+                .overlay(Capsule().stroke(tint.opacity(0.35), lineWidth: 1))
+        }.buttonStyle(.plain)
+    }
+
+    private func runQuickPOI(_ text: String) {
+        query = text
+        searchFocused = true
+        navigation.findQuickPOI(text)
     }
 
     private var routeCard: some View {
@@ -805,9 +1073,14 @@ final class PlaceCompleter: NSObject, ObservableObject, MKLocalSearchCompleterDe
                 closeButton { navigation.stop(); showingRoute = false }
             }
             Picker("Loại tuyến", selection: $navigation.transport) {
+                Label("Xe máy", systemImage: "scooter").tag("Xe máy")
                 Label("Ô tô", systemImage: "car.fill").tag("Ô tô")
                 Label("Đi bộ", systemImage: "figure.walk").tag("Đi bộ")
             }.pickerStyle(.segmented).onChange(of: navigation.transport) { _, _ in navigation.changeTransport() }
+            if navigation.transport == "Xe máy" {
+                Text("Tránh cao tốc & trạm thu phí · MapKit vẫn có thể đi qua đường cấm xe máy nội đô")
+                    .font(.caption2).foregroundStyle(Color(.secondaryLabel))
+            }
 
             if navigation.plannedRoute != nil {
                 Text(navigation.tripSummary).font(.headline)
@@ -845,6 +1118,22 @@ final class PlaceCompleter: NSObject, ObservableObject, MKLocalSearchCompleterDe
                 Button { bluetooth.connect() } label: { primaryLabel(bluetooth.connecting ? "Đang kết nối HUD…" : "Kết nối HUD để bắt đầu", icon: "display") }
                     .buttonStyle(.borderedProminent).disabled(bluetooth.connecting)
             }
+            if let dest = navigation.destination {
+                HStack(spacing: 8) {
+                    Button {
+                        navigation.setHome(dest)
+                        navigation.importStatus = "Đã lưu làm Nhà"
+                        Task { try? await Task.sleep(for: .seconds(2)); if navigation.importStatus == "Đã lưu làm Nhà" { navigation.importStatus = "" } }
+                    } label: { Label("Đặt làm Nhà", systemImage: "house.fill").font(.caption).frame(maxWidth: .infinity) }
+                        .buttonStyle(.bordered)
+                    Button {
+                        navigation.setWork(dest)
+                        navigation.importStatus = "Đã lưu làm Công ty"
+                        Task { try? await Task.sleep(for: .seconds(2)); if navigation.importStatus == "Đã lưu làm Công ty" { navigation.importStatus = "" } }
+                    } label: { Label("Đặt làm Công ty", systemImage: "briefcase.fill").font(.caption).frame(maxWidth: .infinity) }
+                        .buttonStyle(.bordered)
+                }
+            }
             Text("Apple Maps chưa có tuyến xe máy; tuyến ô tô có thể qua đường cấm xe máy.")
                 .font(.caption2).foregroundStyle(Color(.secondaryLabel))
         }
@@ -866,7 +1155,7 @@ final class PlaceCompleter: NSObject, ObservableObject, MKLocalSearchCompleterDe
                 }.pickerStyle(.menu)
             }
             Button(role: .destructive) {
-                if navigation.simulating { navigation.stop() }
+                if navigation.simulating { navigation.stop(); showingRoute = false }
                 else { confirmingStop = true }
             } label: {
                 Text(navigation.simulating ? "Dừng thử" : "Kết thúc").font(.headline).padding(.horizontal, 6).padding(.vertical, 4)
@@ -930,6 +1219,91 @@ final class PlaceCompleter: NSObject, ObservableObject, MKLocalSearchCompleterDe
             Image(systemName: "xmark").font(.footnote.bold()).foregroundStyle(Color(.secondaryLabel))
                 .frame(width: 30, height: 30).background(Color(.tertiarySystemFill), in: Circle())
         }.buttonStyle(.plain).accessibilityLabel("Đóng")
+    }
+}
+
+// MARK: - Pin & Custom Hazard Views
+
+@MainActor private struct PinHazardSheet: View {
+    @ObservedObject var navigation: NavigationModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var selectedKind: VNHazardKind = .speedCamera
+    @State private var speedLimit = 0
+    @State private var name = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Loại cảnh báo") {
+                    Picker("Biển báo / Camera", selection: $selectedKind) {
+                        ForEach(VNHazardKind.selectableCases) { kind in
+                            Text(kind.displayName).tag(kind)
+                        }
+                    }
+                    Picker("Giới hạn tốc độ (tùy chọn)", selection: $speedLimit) {
+                        Text("Không đặt").tag(0)
+                        ForEach([30, 40, 50, 60, 70, 80, 90, 100], id: \.self) { limit in
+                            Text("\(limit) km/h").tag(limit)
+                        }
+                    }
+                    TextField("Ghi chú (VD: Ngã tư Giải Phóng)", text: $name)
+                }
+                Section {
+                    if let loc = navigation.simulating ? navigation.simulationFix : (navigation.latest ?? navigation.locations.location) {
+                        LabeledContent("Tọa độ", value: String(format: "%.5f, %.5f", loc.coordinate.latitude, loc.coordinate.longitude))
+                    } else {
+                        Text("Chưa có vị trí GPS hiện tại.").foregroundStyle(.orange)
+                    }
+                }
+            }
+            .navigationTitle("Ghim điểm cảnh báo")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Hủy") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Lưu") {
+                        if navigation.addCustomHazard(kind: selectedKind, speedLimitKmh: speedLimit > 0 ? speedLimit : nil, name: name) {
+                            dismiss()
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@MainActor private struct CustomHazardsListView: View {
+    @ObservedObject var navigation: NavigationModel
+
+    var body: some View {
+        List {
+            if navigation.customHazards.isEmpty {
+                Text("Chưa có điểm cảnh báo nào. Bạn có thể ghim nhanh tại nút ⚠️ trên bản đồ hoặc nhập file GPX / JSON / CSV.")
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(navigation.customHazards) { item in
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack {
+                            Text(item.name.isEmpty ? item.kind.displayName : item.name).font(.headline)
+                            Spacer()
+                            if let spd = item.speedLimitKmh {
+                                Text("\(spd) km/h").font(.caption.bold()).padding(.horizontal, 6).padding(.vertical, 2)
+                                    .background(Color.red.opacity(0.15), in: Capsule())
+                            }
+                        }
+                        Text("\(item.kind.displayName) · \(String(format: "%.5f, %.5f", item.latitude, item.longitude))")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .onDelete(perform: navigation.removeCustomHazards)
+            }
+        }
+        .navigationTitle("Điểm cảnh báo đã lưu")
+        .toolbar {
+            if !navigation.customHazards.isEmpty {
+                Button("Xóa hết", role: .destructive) { navigation.clearCustomHazards() }
+            }
+        }
     }
 }
 

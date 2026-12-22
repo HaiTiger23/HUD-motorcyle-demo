@@ -30,6 +30,18 @@ struct TripSummary {
     uint16_t followingMetres = 0;
 };
 bool decodeTrip(const uint8_t* data, size_t size, TripSummary& out);
+struct SafetySummary {
+    uint8_t speedLimitKmh = 0;      // 0 = none, 1..250
+    uint16_t cameraMetres = 0xFFFF; // 0xFFFF = none, 0..2000
+    bool overspeed = false;
+    bool cameraWarning = false;
+    bool limitIsOSM = false;
+    bool limitIsEstimated = false;
+    uint8_t alertTone = 0;          // 0=none, 1=turn200m, 2=turn50m, 3=warning, 4=call
+    uint8_t alertSeq = 0;
+    uint8_t hazardKind = 0;         // 0=none/legacy cam, 1=cam, 2=redlight, 3=railway, 4=toll, 5=school, 6=danger
+};
+bool decodeSafety(const uint8_t* data, size_t size, SafetySummary& out);
 // Full-screen wallpaper frames reuse the map transfer.
 constexpr uint16_t WALL_WIDTH = 320, WALL_HEIGHT = 240;
 enum class Result { Partial, Complete, Rejected };

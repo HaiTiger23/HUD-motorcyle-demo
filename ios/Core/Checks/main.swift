@@ -228,3 +228,13 @@ for invalid in [
     Data([0x55,2,1,0,0,0,1,0,0,0,0]),Data([0x55,1])
 ] { precondition(HUDHistoryRequest(invalid)==nil) }
 print("HUD history requests: refresh/selection, catalog token, session and index bounds passed")
+precondition(HUDWire.safety(limitKmh:60,cameraMetres:250,overspeed:true,cameraWarning:true,limitIsOSM:true,alertTone:3,alertSeq:9)==Data([5,60,0xFA,0,7,3,9,0]))
+precondition(HUDWire.safety(limitKmh:0,cameraMetres:nil,overspeed:false,cameraWarning:false,limitIsOSM:false,alertTone:0,alertSeq:0)==Data([5,0,0xFF,0xFF,0,0,0,0]))
+precondition(HUDQuickPOIRequest(Data([0x57,1,0,0,0,0]))?.query=="trạm xăng")
+precondition(HUDQuickPOIRequest(Data([0x57,1,0,0,0,3]))==nil)
+var cueTracker=HUDTurnCueTracker()
+precondition(cueTracker.update(stepEnd:500,distanceToTurn:200,maneuver:2) == .approach200m)
+precondition(cueTracker.update(stepEnd:500,distanceToTurn:190,maneuver:2) == nil)
+precondition(cueTracker.update(stepEnd:500,distanceToTurn:50,maneuver:2) == .imminent50m)
+precondition(cueTracker.update(stepEnd:1000,distanceToTurn:20,maneuver:6) == .arrived)
+print("Safety packet, quick POI request and turn cue tracker checks passed")

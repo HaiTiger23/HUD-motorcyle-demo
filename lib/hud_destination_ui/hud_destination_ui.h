@@ -153,17 +153,34 @@ struct HudDestinationUi {
 
 struct HudMapHomeUi {
     lv_obj_t *panel,*heading,*list,*empty,*mic;
+    lv_obj_t *poiBar=nullptr,*poiButtons[3]={};
     lv_obj_t *rows[5],*titles[5],*addresses[5];
     uint32_t shownRevision=UINT32_MAX;
     bool shownRecording=false,shownConnected=false;
     void create(lv_obj_t* parent,int width,int height,uint32_t background,uint32_t buttonColor,
                 uint32_t accent,uint32_t ink,uint32_t muted,uint32_t inverse,
-                const lv_font_t* normal,const lv_font_t* small,lv_event_cb_t onMic,lv_event_cb_t onChoose) {
+                const lv_font_t* normal,const lv_font_t* small,lv_event_cb_t onMic,lv_event_cb_t onChoose,
+                lv_event_cb_t onQuickPoi=nullptr) {
         panel=HudDestinationUi::surface(parent,0,0,width,height,background);
         lv_obj_set_gesture_bubble(panel,true);
         heading=HudDestinationUi::text(panel,12,6,width-24,"ĐIỂM ĐẾN GẦN ĐÂY",small,accent);
-        empty=HudDestinationUi::text(panel,12,44,width-24,"Chưa có lịch sử.\nGiữ nút bên dưới để tìm điểm đến.",normal,muted);
-        list=HudDestinationUi::surface(panel,8,31,width-16,height-91,background);
+        const int listTop=onQuickPoi ? 54 : 31;
+        const int emptyTop=onQuickPoi ? 62 : 44;
+        if(onQuickPoi) {
+            poiBar=HudDestinationUi::surface(panel,8,26,width-16,24,background);
+            lv_obj_set_style_radius(poiBar,0,0);
+            lv_obj_set_gesture_bubble(poiBar,true);
+            static const char* const labels[3]={"Xăng","Sạc","Cà phê"};
+            const int chipWidth=(width-28)/3;
+            for(int i=0;i<3;++i) {
+                poiButtons[i]=HudDestinationUi::button(poiBar,i*(chipWidth+6),0,chipWidth,24,
+                    buttonColor,labels[i],small,ink,onQuickPoi,reinterpret_cast<void*>(intptr_t(i)));
+                lv_obj_set_style_radius(poiButtons[i],12,0);
+                lv_obj_set_gesture_bubble(poiButtons[i],true);
+            }
+        }
+        empty=HudDestinationUi::text(panel,12,emptyTop,width-24,"Chưa có lịch sử.\nGiữ nút bên dưới để tìm điểm đến.",normal,muted);
+        list=HudDestinationUi::surface(panel,8,listTop,width-16,height-listTop-60,background);
         lv_obj_set_scrollable(list,true); lv_obj_set_scroll_dir(list,LV_DIR_VER);
         lv_obj_set_scrollbar_mode(list,LV_SCROLLBAR_MODE_AUTO);
         lv_obj_set_flex_flow(list,LV_FLEX_FLOW_COLUMN); lv_obj_set_style_pad_row(list,6,0);

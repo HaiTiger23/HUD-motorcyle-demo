@@ -69,6 +69,15 @@ bool decodeCurrentTime(const uint8_t* data, size_t size, int32_t offsetSeconds,
                        ClockSample& sample);
 bool decodeLocalTime(const uint8_t* data, size_t size, int32_t& offsetSeconds);
 bool isGoogleMaps(const char* appIdentifier);
+bool isIncomingCall(const Notice& notice);
+struct NavCue {
+    bool valid = false;
+    uint8_t maneuver = 0;                 // 0..16 matching HUD TurnIcon codes
+    uint32_t distanceMetres = 0xFFFFFFFF; // UINT32_MAX when unknown
+    char distanceText[32] = {};           // e.g. "200 m", "1,5 km"
+    char instruction[160] = {};           // primary instruction / street name
+};
+bool parseNavNotice(const Notice& notice, NavCue& out);
 bool isDismissAction(uint8_t category, const char* label);
 uint64_t notificationDateKey(const char* date);
 

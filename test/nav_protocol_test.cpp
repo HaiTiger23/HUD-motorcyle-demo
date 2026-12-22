@@ -89,5 +89,27 @@ int main() {
     auto invalidMargin = fastMotion;
     invalidMargin[8] = 65;
     assert(!hudnav::decodeMapMotion(invalidMargin.data(), invalidMargin.size(), motion));
+    hudnav::SafetySummary safety;
+    const Bytes safetyOk{5, 60, 0xFA, 0x00, 0x07, 3, 9, 0};
+    assert(hudnav::decodeSafety(safetyOk.data(), safetyOk.size(), safety));
+    assert(safety.speedLimitKmh == 60 && safety.cameraMetres == 250);
+    assert(safety.overspeed && safety.cameraWarning && safety.limitIsOSM && !safety.limitIsEstimated);
+    assert(safety.alertTone == 3 && safety.alertSeq == 9 && safety.hazardKind == 0);
+    for (uint8_t k = 0; k <= 6; ++k) {
+        const Bytes safetyExt{5, 50, 0x2C, 0x01, 0x0A, 0, 1, k}; // 300 m, cameraWarning + limitIsEstimated
+        assert(hudnav::decodeSafety(safetyExt.data(), safetyExt.size(), safety));
+        assert(safety.limitIsEstimated && !safety.limitIsOSM && safety.hazardKind == k);
+    }
+    const Bytes safetyBadKind{5, 50, 0x2C, 0x01, 0x08, 0, 1, 7};
+    assert(!hudnav::decodeSafety(safetyBadKind.data(), safetyBadKind.size(), safety));
+    const Bytes safetyNoCam{5, 0, 0xFF, 0xFF, 0, 0, 0, 0};
+    assert(hudnav::decodeSafety(safetyNoCam.data(), safetyNoCam.size(), safety) && safety.cameraMetres == 0xFFFF);
+    const Bytes safetyBadLimit{5, 251, 0xFF, 0xFF, 0, 0, 0, 0};
+    assert(!hudnav::decodeSafety(safetyBadLimit.data(), safetyBadLimit.size(), safety));
+    const Bytes safetyBadCam{5, 50, 0xD1, 0x07, 0, 0, 0, 0}; // 2001 m
+    assert(!hudnav::decodeSafety(safetyBadCam.data(), safetyBadCam.size(), safety));
+    const Bytes safetyBadTone{5, 50, 0xFF, 0xFF, 0, 5, 1, 0};
+    assert(!hudnav::decodeSafety(safetyBadTone.data(), safetyBadTone.size(), safety));
+    assert(!hudnav::decodeSafety(safetyOk.data(), 7, safety));
     puts("Navigation frame fragmentation, CRC, bounds and JPEG dimension checks passed");
 }

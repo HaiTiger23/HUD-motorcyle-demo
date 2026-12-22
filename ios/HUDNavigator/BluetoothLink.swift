@@ -411,6 +411,12 @@ struct HUDAppRule: Identifiable {
         device.writeValue(Data([UInt8(value & 255), UInt8(value >> 8)]), for: speedChannel, type: .withoutResponse)
         return true
     }
+    @discardableResult func sendSpeedReliable(_ kmh: Double?) -> Bool {
+        guard ready, let device, let speedChannel else { return false }
+        let value: UInt16 = kmh.map { UInt16(max(0, min(3000, ($0*10).rounded()))) } ?? 65535
+        device.writeValue(Data([UInt8(value & 255), UInt8(value >> 8)]), for: speedChannel, type: .withResponse)
+        return true
+    }
     /// Trip/weather summary (firmware characteristic ee43a106). Small and resent
     /// periodically, so an occasional dropped write is harmless.
     var infoPayloadLimit: Int { device?.maximumWriteValueLength(for: .withoutResponse) ?? 0 }
@@ -418,6 +424,11 @@ struct HUDAppRule: Identifiable {
         guard ready, let device, let infoChannel, device.canSendWriteWithoutResponse,
               payload.count <= infoPayloadLimit else { return false }
         device.writeValue(payload, for: infoChannel, type: .withoutResponse)
+        return true
+    }
+    @discardableResult func sendInfoReliable(_ payload: Data) -> Bool {
+        guard ready, let device, let infoChannel else { return false }
+        device.writeValue(payload, for: infoChannel, type: .withResponse)
         return true
     }
     private func pump() {

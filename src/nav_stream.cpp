@@ -22,6 +22,7 @@ uint32_t displayedFrame = 0;
 uint32_t controlSent = 0;
 bool ready = false;
 bool cleared = false;
+std::atomic<bool> clearPending{false};
 // Wallpaper: the phone sends [6] and then one 320x240 JPEG over the map transfer.
 bool wallpaperNext = false, wallpaperReady = false;
 uint8_t* wallpaper = nullptr;
@@ -44,6 +45,9 @@ class SpeedInput : public NimBLECharacteristicCallbacks {
 } speedInput;
 portMUX_TYPE infoLock = portMUX_INITIALIZER_UNLOCKED;
 TripInfo trip;
+SafetyInfo safety;
+uint8_t lastAlertSeq = 0;
+std::atomic<uint8_t> pendingAlertTone{0};
 WeatherInfo weather;
 TodayDistance today;
 uint32_t le32(const uint8_t* p) { return p[0] | uint32_t(p[1])<<8 | uint32_t(p[2])<<16 | uint32_t(p[3])<<24; }
@@ -58,13 +62,30 @@ class InfoInput : public NimBLECharacteristicCallbacks {
             next.active=true; next.receivedAt=millis()|1;
             portENTER_CRITICAL(&infoLock); trip=next; portEXIT_CRITICAL(&infoLock);
         } else if (n==1 && b[0]==2) {
-            portENTER_CRITICAL(&infoLock); trip=TripInfo{}; portEXIT_CRITICAL(&infoLock);
+            portENTER_CRITICAL(&infoLock); trip=TripInfo{}; safety=SafetyInfo{}; portEXIT_CRITICAL(&infoLock);
+        } else if (hudnav::SafetySummary safetyNext; hudnav::decodeSafety(b,n,safetyNext)) {
+            SafetyInfo next; static_cast<hudnav::SafetySummary&>(next)=safetyNext;
+            next.valid=true; next.receivedAt=millis()|1;
+            bool queueTone=false;
+            portENTER_CRITICAL(&infoLock);
+            safety=next;
+            if (safetyNext.alertTone && safetyNext.alertSeq && safetyNext.alertSeq!=lastAlertSeq) {
+                lastAlertSeq=safetyNext.alertSeq; queueTone=true;
+            }
+            portEXIT_CRITICAL(&infoLock);
+            if (queueTone) pendingAlertTone.store(safetyNext.alertTone);
         } else if (n==9 && b[0]==4) {
             TodayDistance next; next.valid=true; next.metres=le32(b+1); next.dayKey=le32(b+5);
             portENTER_CRITICAL(&infoLock); today=next; portEXIT_CRITICAL(&infoLock);
         } else if (n==12 && b[0]==3) {
-            WeatherInfo next; next.valid=true; next.receivedAt=millis()|1;
-            next.rainChance=std::min<uint8_t>(100,b[1]); next.rainInMinutes=le16(b+2);
+            WeatherInfo next; next.valid=true;
+            // Bytes 10-11: minutes since the phone fetched this forecast (0 from older apps).
+            // The phone re-sends its cached copy every minute, so without the age a
+            // forecast that could not be refreshed would look new forever.
+            next.receivedAt=millis()-uint32_t(le16(b+10))*60000UL;
+            // b[1] > 100 (the phone sends 255): the rain outlook could not be fetched.
+            next.rainKnown=b[1]<=100;
+            next.rainChance=next.rainKnown ? b[1] : 0; next.rainInMinutes=next.rainKnown ? le16(b+2) : 0xFFFF;
             next.tempTenths=int16_t(le16(b+4)); next.sunriseMinute=le16(b+6); next.sunsetMinute=le16(b+8);
             portENTER_CRITICAL(&infoLock); weather=next; portEXIT_CRITICAL(&infoLock);
         }
@@ -94,9 +115,16 @@ class Incoming : public NimBLECharacteristicCallbacks {
             xSemaphoreGive(guard); return;
         }
         if (value.size() == 1 && value[0] == 4) {
-            receiver->reset(); ready = false; cleared = true;
+            receiver->reset(); ready = false; cleared = true; clearPending.store(true);
+            externalGuidance = false;
             pendingMotion = {}; receivingMotion = {};
             xSemaphoreGive(guard);
+            bool wasSim = false;
+            portENTER_CRITICAL(&infoLock);
+            wasSim = trip.simulating;
+            trip = TripInfo{};
+            portEXIT_CRITICAL(&infoLock);
+            if (wasSim) { speedTenths = -1; speedAt = 0; }
             return;
         }
         hudnav::Result result = hudnav::Result::Rejected;
@@ -159,12 +187,15 @@ bool navStreamBegin(NimBLEServer* server) {
 }
 void navStreamReset() {
     aiVoiceReset();
+    portENTER_CRITICAL(&infoLock); safety = SafetyInfo{}; lastAlertSeq = 0; portEXIT_CRITICAL(&infoLock);
+    pendingAlertTone.store(0);
     if (!guard) return;
     xSemaphoreTake(guard, portMAX_DELAY);
     receiver->reset(); receiver->expect(hudnav::WIDTH, hudnav::HEIGHT);
     wallpaperNext = false;
     ready = false;
     cleared = true;
+    clearPending.store(true);
     externalGuidance = false;
     displayedFrame = 0;
     pendingMotion = {}; receivingMotion = {};
@@ -172,11 +203,12 @@ void navStreamReset() {
     xSemaphoreGive(guard);
     portENTER_CRITICAL(&infoLock); trip=TripInfo{}; portEXIT_CRITICAL(&infoLock);
 }
+bool navStreamHasClearPending() { return clearPending.load(); }
 bool navStreamTake(const uint8_t*& bytes, size_t& size, uint32_t& frame, hudnav::MapMotion& motion) {
     if (!guard) return false;
     xSemaphoreTake(guard, portMAX_DELAY);
     if (cleared) {
-        cleared = false; bytes = nullptr; size = 0; frame = 0; motion = {};
+        cleared = false; clearPending.store(false); bytes = nullptr; size = 0; frame = 0; motion = {};
         xSemaphoreGive(guard); return true;
     }
     if (!ready) { xSemaphoreGive(guard); return false; }
@@ -228,10 +260,23 @@ bool navStreamTrip(TripInfo& out) {
     if (out.active && millis()-out.receivedAt>30000) out.active=false;
     return out.active;
 }
+bool navStreamSafety(SafetyInfo& out) {
+    portENTER_CRITICAL(&infoLock); out=safety; portEXIT_CRITICAL(&infoLock);
+    if (out.valid && millis()-out.receivedAt>15000) out.valid=false;
+    return out.valid;
+}
+uint8_t navStreamTakeAlertTone() {
+    return pendingAlertTone.exchange(0);
+}
 bool navStreamWeather(WeatherInfo& out) {
     portENTER_CRITICAL(&infoLock); out=weather; portEXIT_CRITICAL(&infoLock);
-    if (out.valid && millis()-out.receivedAt>3UL*3600*1000) out.valid=false;
-    return out.valid;
+    if (!out.valid) return false;
+    const uint32_t age=millis()-out.receivedAt;
+    // Keep showing the last known temperature for up to 12 h instead of "--"; only the
+    // rain outlook expires after 3 h.
+    if (age>12UL*3600*1000) { out.valid=false; return false; }
+    if (age>3UL*3600*1000) { out.stale=true; out.rainKnown=false; out.rainChance=0; out.rainInMinutes=0xFFFF; }
+    return true;
 }
 bool navStreamTakeWallpaper(uint8_t* out, size_t capacity, size_t& size) {
     if (!guard) return false;

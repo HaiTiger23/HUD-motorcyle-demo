@@ -75,3 +75,36 @@ vào khung mới. Chỉ hỗ trợ một điện thoại đồng thời như ANC
 Native checks: `test/nav_protocol_test.cpp` (ASan/UBSan); Swift checks trong
 `ios/Core/Checks/main.swift`. Chúng kiểm tra frame/CRC/giới hạn, không chứng minh
 toàn bộ JPEG decoder, BLE radio, bản đồ MapKit hay navigation hoạt động trên máy thật.
+
+## Ứng dụng trên HUD
+
+Bộ giải mã: `lib/app_protocol`; phía iPhone: `HUDAppWire` trong `ios/Core`. Không đổi GATT,
+nên app hoặc firmware cũ chỉ bỏ qua các gói này.
+
+iPhone → HUD, characteristic `ee43a106` (số nhiều byte là little-endian, chữ UTF-8 không có NUL):
+
+| Gói | Nội dung |
+| --- | --- |
+| `0x20` thời tiết | `count:u8 (1-24), phút từ đầu giờ đầu tiên:u16, giờ đầu tiên:u8, count × (độ C:i8, mưa %:u8, kiểu:u8), địa điểm`. Kiểu 0-5: quang, ít mây, mây, sương mù, mưa, dông; bit 7 là ban đêm |
+| `0x21` lời nhắc | `token, index, count (0-12), cờ (1 có giờ, 2 đã xong), id:u32, hạn:u32 (Unix, 0 là không có), tên` |
+| `0x22` danh sách YouTube | `token, index, count (0-12), tên` |
+| `0x23` trạng thái | `chủ đề, giá trị, chữ` |
+
+`count = 0` nghĩa là danh sách rỗng; token mới thay toàn bộ danh sách.
+
+HUD → iPhone, Notify trên `ee43a102`, đúng 8 byte: `[0x81, chủ đề, lệnh, phụ, giá trị:u32]`.
+
+| Chủ đề | Lệnh |
+| --- | --- |
+| 1 Tìm iPhone | 0 dừng, 1 đổ chuông |
+| 2 Máy ảnh | 0 đóng, 1 mở (lặp mỗi 4 giây để giữ), 2 chụp (phụ = số giây chờ), 3 đổi camera |
+| 3 Lời nhắc | 0 xin danh sách, 1 đánh dấu xong (giá trị = id) |
+| 5 YouTube | 0 xin danh sách đã lưu, 1 phát (phụ = vị trí, giá trị = token), 2 phát/dừng, 3 bài sau, 4 bài trước |
+| 6 Thời tiết | 0 xin dự báo |
+
+Trạng thái YouTube: 0 đã đóng, 1 đang phát, 2 thông báo, 3 tạm dừng, 4 lỗi tìm hoặc phát.
+Trạng thái máy ảnh: 1 đang chạy, 2 đã lưu ảnh, 3 lỗi. Lời nhắc: 1 đọc được, 2 chưa được cấp quyền.
+
+Hình máy ảnh dùng đường truyền ảnh bản đồ: gửi op `[8]` (With Response), rồi một JPEG 320×240
+bằng packet 1-3; HUD trả ACK như khung bản đồ. Tìm YouTube bằng giọng nói dùng kênh giọng nói
+với mục đích 2 trong gói `0xA0`.

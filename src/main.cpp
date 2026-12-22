@@ -11,6 +11,7 @@
 #include "battery.h"
 #include "wallpaper.h"
 #include "lcd_dma.h"
+#include "transition.h"
 #include "ili9341v_panel.h"
 #include "phone_link.h"
 #include "hud_settings.h"
@@ -64,6 +65,7 @@ void panelCommand(uint8_t command) {
 }
 
 void servicePanelPower() {
+    if (transitionActive()) return;
     const uint32_t now = millis();
     auto* refresh = lv_display_get_refr_timer(display);
     if (!screenAwake && panelPower == PanelPower::Awake) {
@@ -128,10 +130,33 @@ bool readTouch(uint16_t& x, uint16_t& y) {
     return true;
 }
 
+// Serial "SWIPE <L|R|U|D> [ms]": replays a finger so transitions can be measured.
+// Lower case u/d stays clear of the edges and scrolls the content instead.
+uint32_t testFrames = 0;
+struct { char direction = 0; uint32_t started = 0, duration = 180; int tapX = 0, tapY = 0; } testSwipe;
+
+bool readTestSwipe(uint16_t& x, uint16_t& y) {
+    const float t = float(millis() - testSwipe.started) / testSwipe.duration;
+    if (t > 1) {
+        Serial.printf("Test swipe: LVGL frames=%u in %ums\n", unsigned(testFrames), unsigned(testSwipe.duration));
+        testSwipe.direction = 0; touchCount = 0; return false;
+    }
+    if (testSwipe.direction == 't') { x = testSwipe.tapX; y = testSwipe.tapY; touchCount = 1; return true; }
+    const float eased = t * t * (3 - 2 * t);
+    const bool sideways = testSwipe.direction == 'L' || testSwipe.direction == 'R';
+    const bool inside = testSwipe.direction == 'u' || testSwipe.direction == 'd';
+    const bool forward = strchr("RDd", testSwipe.direction);
+    const float along = forward ? eased : 1 - eased;
+    x = sideways ? uint16_t(60 + 200 * along) : 160;
+    y = sideways ? 110 : inside ? uint16_t(70 + 115 * along) : uint16_t(5 + 230 * along);
+    touchCount = 1;
+    return true;
+}
+
 void readTouchInput(lv_indev_t*, lv_indev_data_t* data) {
     static uint16_t x = 0;
     static uint16_t y = 0;
-    const bool touching = readTouch(x, y);
+    const bool touching = testSwipe.direction ? readTestSwipe(x, y) : readTouch(x, y);
     lastTouchDown=touching;
     const bool wasWakeTouch=swallowWakeTouch;
     if (touching) {
@@ -152,8 +177,12 @@ void readTouchInput(lv_indev_t*, lv_indev_data_t* data) {
     consumed=companionUiTouch(touching,x,y,waking || swallowWakeTouch || wasWakeTouch,touching ? touchCount : 0,touch2X,touch2Y);
 #endif
     data->state = touching && !waking && !swallowWakeTouch && !consumed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
-    data->point.x = x;
-    data->point.y = y;
+    int32_t aimedX = x, aimedY = y;
+#ifndef HUD_DEMO_ONLY
+    companionUiAim(data->state == LV_INDEV_STATE_PRESSED, aimedX, aimedY);
+#endif
+    data->point.x = aimedX;
+    data->point.y = aimedY;
 }
 
 void serviceDisplayTimeout() {
@@ -217,7 +246,30 @@ void initDisplay() {
     if (displayDma) {
         lv_display_set_color_format(display, LV_COLOR_FORMAT_RGB565_SWAPPED);
         lv_display_set_buffers(display, displayBuffer, displayBuffer2, sizeof(displayBuffer), LV_DISPLAY_RENDER_MODE_PARTIAL);
-        lv_display_set_flush_cb(display, lcdDmaFlush);
+        lv_display_set_flush_cb(display, transitionFlush);
+        lv_display_add_event_cb(display, [](lv_event_t*) { ++testFrames; }, LV_EVENT_RENDER_READY, nullptr);
+#ifdef HUD_UI_TEST
+        lv_display_add_event_cb(display, [](lv_event_t* e) {
+            static uint32_t began, flushAt, waitAt, last, flush, wait, pixels;
+            const uint32_t now = micros();
+            switch (lv_event_get_code(e)) {
+            case LV_EVENT_REFR_START: began = now; flush = wait = pixels = 0; break;
+            case LV_EVENT_FLUSH_START: flushAt = now; if (auto a = static_cast<lv_area_t*>(lv_event_get_param(e))) pixels += lv_area_get_size(a); break;
+            case LV_EVENT_FLUSH_FINISH: flush += now - flushAt; break;
+            case LV_EVENT_FLUSH_WAIT_START: waitAt = now; break;
+            case LV_EVENT_FLUSH_WAIT_FINISH: wait += now - waitAt; break;
+            case LV_EVENT_REFR_READY:
+                if (pixels > 20000) Serial.printf("PROF px=%u draw=%u flush=%u wait=%u period=%u us\n", unsigned(pixels),
+                    unsigned(now - began - flush - wait), unsigned(flush), unsigned(wait), unsigned(now - last));
+                last = now; break;
+            default: break;
+            }
+        }, LV_EVENT_ALL, nullptr);
+#endif
+        // The panel scrolls along the long edge, so only landscape can slide pages.
+        if (displayRotation % 2 || !transitionBegin(display, displayBuffer, displayBuffer2, SCREEN_WIDTH * LVGL_BUFFER_LINES))
+            Serial.println("Page transitions unavailable");
+        transitionSetFlipped(displayRotation == 2);
     } else {
         lv_display_set_buffers(display, displayBuffer, nullptr, sizeof(displayBuffer), LV_DISPLAY_RENDER_MODE_PARTIAL);
         lv_display_set_flush_cb(display, flushDisplay);
@@ -228,11 +280,14 @@ void serviceHardwareSettings() {
     static int previousVolume=-1;
     if(previousVolume!=hardware.speakerVolume && aiVoiceSetSpeakerVolume(hardware.speakerVolume)) previousVolume=hardware.speakerVolume;
     if(displayRotation!=hardware.rotation && panelPower==PanelPower::Awake && !lastTouchDown && !aiVoiceBusy()) {
+        transitionFinish();
         displayRotation=hardware.rotation;
         if(displayDma) {
+            transitionSetFlipped(displayRotation==2);
             // TFT_eSPI no longer owns the bus: rotate with MADCTL and repaint everything.
             lcdDmaWait();
             lcdDmaSetMadctl(MADCTL[(TFT_ROTATION+displayRotation)%4]);
+            transitionResend();
             lv_obj_invalidate(lv_screen_active());
         } else {
             tft.setRotation((TFT_ROTATION+displayRotation)%4); tft.fillScreen(TFT_BLACK);
@@ -267,6 +322,8 @@ void initTouch() {
     touchInput = lv_indev_create();
     lv_indev_set_type(touchInput, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(touchInput, readTouchInput);
+    lv_indev_set_scroll_limit(touchInput, 12);
+    lv_timer_set_period(lv_indev_get_read_timer(touchInput), 8); // finger-following needs fresh samples
 }
 
 void pulseRandomButton() {
@@ -378,8 +435,13 @@ void printNvs() {
 
 // Removes namespaces left by an older firmware. Keeps this firmware's settings,
 // BLE bonds (iPhone pairing) and RF calibration.
+#ifdef HUD_UI_TEST
+}  // namespace
+void navStreamTestReceive(bool map, const uint8_t* bytes, size_t size);
+namespace {
+#endif
 void cleanNvs() {
-    const char* keep[] = {"hud-settings", "nimble_bond", "phy"};
+    const char* keep[] = {"hud-settings", "hud-apps", "nimble_bond", "phy"};
     char names[32][16]{}; int count = 0;
     nvs_iterator_t it = nvs_entry_find("nvs", nullptr, NVS_TYPE_ANY);
     while (it) {
@@ -406,6 +468,7 @@ void benchmarkDisplay() {
     // Full-screen redraw cost (render + transfer), averaged over 20 frames.
     uint32_t total = 0, worst = 0;
     for (int i = 0; i < 20; ++i) {
+        transitionResend();
         lv_obj_invalidate(lv_screen_active());
         const uint32_t start = micros();
         lv_refr_now(display);
@@ -419,7 +482,11 @@ void benchmarkDisplay() {
 }
 
 void handleSerialCommands() {
+#ifdef HUD_UI_TEST
+    static char command[640];
+#else
     static char command[96];
+#endif
     static size_t size = 0;
     while (Serial.available()) {
         const char value = Serial.read();
@@ -429,6 +496,26 @@ void handleSerialCommands() {
             continue;
         }
         command[size] = '\0';
+#ifdef HUD_UI_TEST
+        int tapX, tapY;
+        if (strncmp(command, "PKT ", 4) == 0 && size > 6) {
+            uint8_t bytes[300]; size_t n = 0;
+            for (const char* p = command + 6; p[0] && p[1] && n < sizeof(bytes); p += 2) {
+                unsigned value = 0; sscanf(p, "%2x", &value); bytes[n++] = uint8_t(value);
+            }
+            navStreamTestReceive(command[4] == 'M', bytes, n);
+            Serial.printf("PKT %u\n", unsigned(n));
+        } else if (sscanf(command, "TAP %d %d", &tapX, &tapY) == 2) {
+            testSwipe.tapX = tapX; testSwipe.tapY = tapY;
+            testSwipe.duration = 90; testSwipe.started = millis(); testFrames = 0;
+            testSwipe.direction = 't';
+        } else if ((strncmp(command, "SHO", 3) == 0 || strncmp(command, "SLIDE", 5) == 0 || strcmp(command, "TEAR") == 0) && panelPower != PanelPower::Awake) {
+            screenAwake = true; lastTouchAt = millis();
+            Serial.println("SHOT END");     // nothing is drawn while asleep; ask again
+        } else if (companionUiTestCommand(command)) {
+            lastTouchAt = millis();
+        } else
+#endif
         if (strcmp(command, "NVSCLEAN") == 0) {
             cleanNvs();
         } else if (strcmp(command, "NVS") == 0) {
@@ -451,6 +538,11 @@ void handleSerialCommands() {
             lastTouchAt = millis();
             screenAwake = true;
             displayBenchPending = true;
+        } else if (strncmp(command, "SWIPE ", 6) == 0 && strchr("LRUDud", command[6]) && command[6]) {
+            const int ms = atoi(command + 7);
+            testSwipe.duration = ms >= 50 && ms <= 3000 ? ms : 180;
+            testSwipe.started = millis(); testFrames = 0;
+            testSwipe.direction = command[6];
         } else if (strcmp(command, "REFRESH") == 0) {
             const auto result = phoneLinkRefreshNotifications();
             Serial.printf("ANCS refresh request: %u (0=queued, 1=offline, 2=pairing, 3=busy)\n",
@@ -475,7 +567,33 @@ void handleSerialCommands() {
 }
 }
 
+#ifdef HUD_UI_TEST
+// Survives a reset: tells whether the previous run was still looping, and where it stood.
+struct BlackBox { uint32_t magic, uptime, loops, stage, longest, longestStage; };
+RTC_NOINIT_ATTR BlackBox blackBox;
+void blackBoxBegin() {
+    Serial.printf("Previous run: reset=%d magic=%d uptime=%ums loops=%u stage=%u longest=%ums in stage %u\n",
+                  int(esp_reset_reason()), blackBox.magic == 0xB1ACB0C5, unsigned(blackBox.uptime), unsigned(blackBox.loops),
+                  unsigned(blackBox.stage), unsigned(blackBox.longest), unsigned(blackBox.longestStage));
+    blackBox = {0xB1ACB0C5, 0, 0, 0, 0, 0};
+}
+void stage(uint32_t next) {
+    static uint32_t since = millis();
+    const uint32_t now = millis();
+    if (now - since > blackBox.longest) { blackBox.longest = now - since; blackBox.longestStage = blackBox.stage; }
+    since = now; blackBox.uptime = now; blackBox.stage = next;
+    if (next == 1) ++blackBox.loops;
+}
+#else
+inline void stage(uint32_t) {}
+#endif
+
 void setup() {
+#ifndef HUD_UI_TEST
+    // A computer that stops reading must not hold the HUD up: by default each line waits 2 s.
+    Serial.setTxBufferSize(4096);
+    Serial.setTxTimeoutMs(2);
+#endif
     Serial.begin(115200);
     delay(200);
     activeCpuMhz = getCpuFrequencyMhz();
@@ -505,6 +623,9 @@ void setup() {
                   ESP.getFlashChipSize() / (1024 * 1024),
                   ESP.getPsramSize() / 1024);
     Serial.println("HUD iPhone ready");
+#ifdef HUD_UI_TEST
+    blackBoxBegin();
+#endif
     lastTouchAt = millis();
 }
 
@@ -513,6 +634,7 @@ void loop() {
     const uint32_t now = millis();
     lv_tick_inc(now - lastTick);
     lastTick = now;
+    stage(1);
 
 #ifdef HUD_DEMO_ONLY
     ui_tick();
@@ -521,13 +643,21 @@ void loop() {
     hudSettingsTick();
     serviceHardwareSettings();
     PhoneEvent event;
+    stage(2);
     while (phoneLinkPoll(event)) companionUiHandle(event);
+    stage(3);
     handleSerialCommands();
+    stage(4);
     batteryTick(now, ledcRead(2));
+    stage(5);
     companionUiTick();
 #endif
     const uint32_t frameStart = millis();
+    stage(6);
     lv_timer_handler();
+    stage(7);
+    transitionTick();
+    stage(8);
     // Measurement aid: a map JPEG decode or full-screen flush shows up here.
     const uint32_t frameMs = millis() - frameStart;
     if (frameMs >= 60) Serial.printf("LVGL slow frame: %ums\n", unsigned(frameMs));
@@ -546,5 +676,5 @@ void loop() {
             setBacklight(true);
         }
     }
-    delay(panelPower==PanelPower::Asleep && !screenAwake ? 20 : 5);
+    delay(panelPower==PanelPower::Asleep && !screenAwake ? 20 : transitionActive() || lastTouchDown ? 1 : 5);
 }

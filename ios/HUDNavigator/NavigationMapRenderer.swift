@@ -12,7 +12,7 @@ extension NavigationModel {
     }
 
     func renderIfNeeded() {
-        guard navigating, bluetooth.ready, !bluetooth.voiceActive, !bluetooth.speakerActive, !planning,
+        guard navigating, bluetooth.ready, !bluetooth.cameraActive, !bluetooth.voiceActive, !bluetooth.speakerActive, !planning,
               externalGuidance || route != nil else { return }
         let now = Date()
         let fix = simulating ? simulationFix : latest.flatMap { abs($0.timestamp.timeIntervalSince(now)) < 10 ? $0 : nil }

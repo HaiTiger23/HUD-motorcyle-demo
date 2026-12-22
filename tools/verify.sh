@@ -30,6 +30,11 @@ clang++ -std=c++11 -Wall -Wextra -Werror -fsanitize=address,undefined \
   -o /tmp/hud-verify-voice
 /tmp/hud-verify-voice
 
+clang++ -std=c++11 -Wall -Wextra -Werror -fsanitize=address,undefined \
+  -Ilib/app_protocol test/app_protocol_test.cpp lib/app_protocol/app_protocol.cpp \
+  -o /tmp/hud-verify-app
+/tmp/hud-verify-app
+
 echo "==> Running Swift XCTest suite (ios/Core)"
 swift test --package-path ios/Core
 

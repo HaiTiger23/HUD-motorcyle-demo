@@ -37,22 +37,31 @@ bool decodeMapJpeg(const uint8_t* data,size_t size,uint16_t* out,unsigned width,
     if(decoder.width!=width || decoder.height!=height) return false;
     return jd_decomp(&decoder,mapJpegOutput,0)==JDR_OK;
 }
+static uint16_t* pictureOut=nullptr;   // set while the worker decodes for the camera
 void mapDecodeWorker(void*) {
     for(;;) {
         ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
         const uint32_t started=millis();
-        const bool ok=decodeMapJpeg(mapDecodeJpeg,mapDecodeSize,mapPixels[mapPixelTarget],
-                                    mapDecodeMotion.width(),mapDecodeMotion.height());
+        const bool ok=pictureOut ? decodeMapJpeg(mapDecodeJpeg,mapDecodeSize,pictureOut) :
+            decodeMapJpeg(mapDecodeJpeg,mapDecodeSize,mapPixels[mapPixelTarget],mapDecodeMotion.width(),mapDecodeMotion.height());
         mapDecodeMs=millis()-started;
         mapDecodeState.store(ok ? MAP_DONE : MAP_FAILED,std::memory_order_release);
     }
 }
 void startMapDecode(const uint8_t* jpeg,size_t size) {
     if(!mapDecodeTask) return;
-    mapPixelTarget=mapPixelShown^1;
+    mapPixelTarget=mapPixelShown^1; pictureOut=nullptr;
     mapDecodeJpeg=jpeg; mapDecodeSize=size;
     mapDecodeState.store(MAP_DECODING,std::memory_order_release);
     xTaskNotifyGive(mapDecodeTask);
+}
+
+bool startPictureDecode(const uint8_t* jpeg,size_t size,uint16_t* out) {
+    if(!mapDecodeTask) return false;
+    pictureOut=out; mapDecodeJpeg=jpeg; mapDecodeSize=size;
+    mapDecodeState.store(MAP_DECODING,std::memory_order_release);
+    xTaskNotifyGive(mapDecodeTask);
+    return true;
 }
 
 void clearMaps(bool force) {
@@ -75,7 +84,6 @@ void clearMaps(bool force) {
     mapPanMode = mapDragging = false;
     if (mapPanButton) lv_obj_remove_state(mapPanButton, LV_STATE_CHECKED);
     if (mapTouchSurface) lv_obj_set_gesture_bubble(mapTouchSurface, true);
-    if (currentPage==2 && pageHeading) lv_label_set_text(pageHeading,"BẢN ĐỒ");
     if (googleOverlay) lv_obj_set_hidden(googleOverlay, true);
     hasNavigationNotice = false;
     navigationNotice = {};
@@ -263,62 +271,56 @@ void statusText(char* out,size_t size) {
 }
 
 lv_obj_t* glassCard(lv_obj_t* parent,int x,int y,int w,int h) {
-    auto card=box(parent,x,y,w,h,0x15191F);
-    lv_obj_set_style_bg_opa(card,235,0);
-    lv_obj_set_style_radius(card,14,0);
-    lv_obj_set_style_border_width(card,1,0);
-    lv_obj_set_style_border_color(card,lv_color_hex(0x343C46),0);
+    auto card=box(parent,x,y,w,h,0x000000);
+    lv_obj_set_style_radius(card,26,0);
     lv_obj_remove_flag(card,LV_OBJ_FLAG_CLICKABLE);
     return card;
 }
 
 void buildNavOverlay() {
-    navCard=glassCard(pages[2],6,6,308,58);
-    navArrow=box(navCard,7,6,44,44,0x45D483);
-    lv_obj_set_style_radius(navArrow,12,0);
+    navCard=glassCard(pages[2],4,4,200,52);
+    navArrow=box(navCard,5,5,42,42,0x30D159);
+    lv_obj_set_style_radius(navArrow,LV_RADIUS_CIRCLE,0);
     lv_obj_remove_flag(navArrow,LV_OBJ_FLAG_CLICKABLE);
-    navArrowIcon=label(navArrow,0,0,44,LV_SYMBOL_GPS,0x04170C,&lv_font_montserrat_22);
+    navArrowIcon=label(navArrow,0,0,42,LV_SYMBOL_GPS,0x04170C,&lv_font_montserrat_22);
     lv_obj_set_style_text_align(navArrowIcon,LV_TEXT_ALIGN_CENTER,0); lv_obj_center(navArrowIcon);
     navTurn=makeTurnIcon(navArrow,navArrowIcon,0x04170C);
     setTurnIcon(navTurn,-1);
-    navDistance=label(navCard,60,3,240,"",0xFFFFFF,&hud_font_vietnamese_24);
-    lv_label_set_long_mode(navDistance,LV_LABEL_LONG_MODE_DOTS); lv_obj_set_height(navDistance,28);
-    navStreet=label(navCard,60,32,240,"",0xC9D1DA,&hud_font_vietnamese_14);
+    navDistance=label(navCard,56,-1,240,"",0xFFFFFF,&hud_font_vietnamese_24);
+    lv_label_set_long_mode(navDistance,LV_LABEL_LONG_MODE_DOTS); lv_obj_set_height(navDistance,33);
+    navStreet=label(navCard,56,27,240,"",0xFFFFFF,&hud_font_vietnamese_14);
     lv_label_set_long_mode(navStreet,LV_LABEL_LONG_MODE_DOTS); lv_obj_set_height(navStreet,20);
-    navThen=label(navCard,60,51,240,"",0x8BDCF7,&hud_font_vietnamese_14);
-    lv_label_set_long_mode(navThen,LV_LABEL_LONG_MODE_DOTS); lv_obj_set_height(navThen,18);
+    navThen=label(navCard,56,45,240,"",0x8BDCF7,&hud_font_vietnamese_14);
+    lv_label_set_long_mode(navThen,LV_LABEL_LONG_MODE_DOTS); lv_obj_set_height(navThen,20);
     lv_obj_set_hidden(navThen,true);
-    navBar=glassCard(pages[2],6,202,308,34);
-    navEta=label(navBar,10,7,206,"",0xFFFFFF,&hud_font_vietnamese_14);
+    navBar=glassCard(pages[2],4,210,312,26);
+    navEta=label(navBar,12,3,204,"",0xFFFFFF,&hud_font_vietnamese_14);
     lv_label_set_long_mode(navEta,LV_LABEL_LONG_MODE_DOTS); lv_obj_set_height(navEta,20);
     // The full-screen map covers the status bar: clock and battery live at the bar's right end.
-    navStatus=label(navBar,214,7,86,"",0xC9D1DA,&hud_font_vietnamese_14);
+    navStatus=label(navBar,212,3,92,"",0xC9D1DA,&hud_font_vietnamese_14);
     lv_obj_set_style_text_align(navStatus,LV_TEXT_ALIGN_RIGHT,0);
     // Speed: a round badge in the bottom-right corner, above the bar.
-    navSpeedRing=glassCard(pages[2],240,122,74,74);
+    navSpeedRing=glassCard(pages[2],254,144,62,62);
     lv_obj_set_style_radius(navSpeedRing,LV_RADIUS_CIRCLE,0);
-    lv_obj_set_style_border_width(navSpeedRing,2,0);
-    navSpeed=label(navSpeedRing,0,10,74,"--",0xFFFFFF,&lv_font_montserrat_34);
+    navSpeed=label(navSpeedRing,0,6,62,"--",0xFFFFFF,&hud_font_num_38);
     lv_obj_set_style_text_align(navSpeed,LV_TEXT_ALIGN_CENTER,0);
-    auto unit=label(navSpeedRing,0,48,74,"km/h",0x98A2AD,&lv_font_montserrat_10);
+    auto unit=label(navSpeedRing,0,41,62,"km/h",0xB0B0B8,&hud_font_num_14);
     lv_obj_set_style_text_align(unit,LV_TEXT_ALIGN_CENTER,0);
     lv_obj_set_hidden(navSpeedRing,true);
-    navLimitSign=box(pages[2],256,76,40,40,0xFFFFFF);
+    navLimitSign=box(pages[2],209,165,41,41,0xFFFFFF);
     lv_obj_set_style_radius(navLimitSign,LV_RADIUS_CIRCLE,0);
     lv_obj_set_style_border_width(navLimitSign,4,0);
     lv_obj_set_style_border_color(navLimitSign,lv_color_hex(0xE53935),0);
     lv_obj_remove_flag(navLimitSign,LV_OBJ_FLAG_CLICKABLE);
-    navLimitLabel=label(navLimitSign,0,0,32,"60",0x111111,&lv_font_montserrat_18);
+    navLimitLabel=label(navLimitSign,0,0,33,"60",0x111111,&hud_font_num_20);
     lv_obj_set_style_text_align(navLimitLabel,LV_TEXT_ALIGN_CENTER,0);
     lv_obj_center(navLimitLabel);
     lv_obj_set_hidden(navLimitSign,true);
-    navCameraPill=box(pages[2],6,166,156,30,0xB91C1C);
-    lv_obj_set_style_bg_opa(navCameraPill,240,0);
-    lv_obj_set_style_radius(navCameraPill,12,0);
-    lv_obj_set_style_border_width(navCameraPill,2,0);
+    navCameraPill=box(pages[2],4,180,160,26,0xB91C1C);
+    lv_obj_set_style_radius(navCameraPill,13,0);
     lv_obj_set_style_border_color(navCameraPill,lv_color_hex(0xFF453A),0);
     lv_obj_remove_flag(navCameraPill,LV_OBJ_FLAG_CLICKABLE);
-    navCameraLabel=label(navCameraPill,0,0,152,"CAM",0xFFFFFF,&hud_font_vietnamese_14);
+    navCameraLabel=label(navCameraPill,0,3,160,"CAM",0xFFFFFF,&hud_font_vietnamese_14);
     lv_obj_set_style_text_align(navCameraLabel,LV_TEXT_ALIGN_CENTER,0);
     lv_obj_center(navCameraLabel);
     lv_obj_set_hidden(navCameraPill,true);
@@ -348,15 +350,15 @@ void closeAncsNav(lv_event_t*) {
 
 void buildAncsNavPanel() {
     ancsNavPanel = box(pages[2], 0, 0, pageWidth, pageHeight, BG);
-    lv_obj_set_style_radius(ancsNavPanel, 10, 0);
+    lv_obj_set_style_radius(ancsNavPanel, 0, 0);
     lv_obj_set_gesture_bubble(ancsNavPanel, true);
-    ancsNavSource = label(ancsNavPanel, 10, 7, 240, "MAPS · TỰ ĐỘNG", CYAN, &hud_font_vietnamese_14);
+    ancsNavSource = label(ancsNavPanel, 80, 4, pageWidth - 140, "Maps", CYAN, &hud_font_vietnamese_14);
     lv_label_set_long_mode(ancsNavSource, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_set_height(ancsNavSource, 20);
-    ancsNavClose = iconButton(ancsNavPanel, pageWidth - 36, 2, 32, LV_SYMBOL_CLOSE, closeAncsNav);
-    lv_obj_set_height(ancsNavClose, 28);
-    ancsNavArrowBox = box(ancsNavPanel, 10, 36, 62, 62, 0x45D483);
-    lv_obj_set_style_radius(ancsNavArrowBox, 14, 0);
+    ancsNavClose = iconButton(ancsNavPanel, pageWidth - 56, 0, 56, LV_SYMBOL_CLOSE, closeAncsNav);
+    lv_obj_set_height(ancsNavClose, 40);
+    ancsNavArrowBox = box(ancsNavPanel, 8, 4, 62, 62, 0x45D483);
+    lv_obj_set_style_radius(ancsNavArrowBox, LV_RADIUS_CIRCLE, 0);
     lv_obj_remove_flag(ancsNavArrowBox, LV_OBJ_FLAG_CLICKABLE);
     auto innerTile = box(ancsNavArrowBox, 9, 9, 44, 44, 0x45D483);
     lv_obj_set_style_bg_opa(innerTile, LV_OPA_TRANSP, 0);
@@ -367,12 +369,12 @@ void buildAncsNavPanel() {
     lv_obj_center(ancsNavArrowIcon);
     ancsNavTurn = makeTurnIcon(innerTile, ancsNavArrowIcon, 0x04170C);
     setTurnIcon(ancsNavTurn, -1);
-    ancsNavDist = label(ancsNavPanel, 82, 46, pageWidth - 92, "Chỉ đường", WHITE, &lv_font_montserrat_34);
+    ancsNavDist = label(ancsNavPanel, 80, 24, pageWidth - 140, "Chỉ đường", WHITE, &hud_font_num_38);
     lv_label_set_long_mode(ancsNavDist, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_set_height(ancsNavDist, 42);
-    ancsNavText = label(ancsNavPanel, 10, 108, pageWidth - 20, "", WHITE, &hud_font_vietnamese_24);
+    ancsNavText = label(ancsNavPanel, 8, 74, 284, "", WHITE, &hud_font_vietnamese_24);
     lv_label_set_long_mode(ancsNavText, LV_LABEL_LONG_MODE_WRAP);
-    lv_obj_set_height(ancsNavText, 86);
+    lv_obj_set_height(ancsNavText, 126);
     lv_obj_set_hidden(ancsNavPanel, true);
 }
 
@@ -387,11 +389,12 @@ void updateAncsNav(uint32_t now) {
     const bool show = ancsNavActive && !mapLive && !mapTripActive && !modal;
     lv_obj_set_hidden(ancsNavPanel, !show);
     if (!show) return;
-    char source[64];
-    snprintf(source, sizeof(source), "%s · Không cần app", appName(navigationNotice.app));
-    setIfChanged(ancsNavSource, source);
-    setIfChanged(ancsNavDist, ancsNavCue.distanceText[0] ? ancsNavCue.distanceText : (ancsNavCue.maneuver == 6 ? "Đến nơi" : "Sắp rẽ"));
-    setFontSafeText(ancsNavText, ancsNavCue.instruction, true);
+    setIfChanged(ancsNavSource, appName(navigationNotice.app));
+    showDistance(ancsNavDist, ancsNavCue.distanceText[0] ? ancsNavCue.distanceText : (ancsNavCue.maneuver == 6 ? "Đến nơi" : "Sắp rẽ"));
+    lv_point_t size{};
+    lv_text_get_size(&size, ancsNavCue.instruction, &hud_font_vietnamese_24, 0, 0, 284, LV_TEXT_FLAG_NONE);
+    if (size.y <= 124) { lv_obj_set_style_text_font(ancsNavText, &hud_font_vietnamese_24, 0); setFontSafeText(ancsNavText, ancsNavCue.instruction, true); }
+    else fitText(ancsNavText, ancsNavCue.instruction, 284, 124);
     setTurnIcon(ancsNavTurn, ancsNavCue.maneuver < TURN_KINDS ? ancsNavCue.maneuver : 0);
 }
 
@@ -406,7 +409,7 @@ void setMapFullscreen(bool on) {
     mapFull=on;
     lv_obj_set_pos(pages[2],on ? 0 : 10,on ? 0 : 32);
     lv_obj_set_size(pages[2],on ? 320 : 300,on ? 240 : 200);
-    lv_obj_set_style_radius(pages[2],on ? 0 : 10,0);
+    lv_obj_set_style_radius(pages[2],0,0);
     if(on) lv_obj_move_foreground(pages[2]);
     // Modal panels keep their 300x200 layout; centre them on the full screen.
     lv_obj_set_pos(mapSearchPanel,on ? 10 : 0,on ? 20 : 0);
@@ -417,32 +420,32 @@ void formatHazardPill(uint8_t kind, uint16_t metres, bool compact, char* out, si
     bg = 0xB91C1C; border = 0xFF453A;
     switch (kind) {
         case 2:
-            if (compact) snprintf(out, size, "ĐÈN %um", unsigned(metres));
-            else snprintf(out, size, "ĐÈN ĐỎ · %u m", unsigned(metres));
+            if (compact) snprintf(out, size, "Đèn %um", unsigned(metres));
+            else snprintf(out, size, "Đèn đỏ · %u m", unsigned(metres));
             break;
         case 3:
             bg = 0xB45309; border = 0xF59E0B;
-            if (compact) snprintf(out, size, "TÀU %um", unsigned(metres));
-            else snprintf(out, size, "ĐƯỜNG SẮT · %u m", unsigned(metres));
+            if (compact) snprintf(out, size, "Tàu %um", unsigned(metres));
+            else snprintf(out, size, "Đường sắt · %u m", unsigned(metres));
             break;
         case 4:
             bg = 0x1D4ED8; border = 0x60A5FA;
-            if (compact) snprintf(out, size, "PHÍ %um", unsigned(metres));
-            else snprintf(out, size, "THU PHÍ · %u m", unsigned(metres));
+            if (compact) snprintf(out, size, "Phí %um", unsigned(metres));
+            else snprintf(out, size, "Thu phí · %u m", unsigned(metres));
             break;
         case 5:
             bg = 0xB45309; border = 0xF59E0B;
-            if (compact) strlcpy(out, "TRƯỜNG", size);
-            else snprintf(out, size, "TRƯỜNG · %u m", unsigned(metres));
+            if (compact) strlcpy(out, "Trường", size);
+            else snprintf(out, size, "Trường · %u m", unsigned(metres));
             break;
         case 6:
             bg = 0xC2410C; border = 0xFB923C;
-            if (compact) strlcpy(out, "CẢNH BÁO", size);
-            else snprintf(out, size, "NGUY HIỂM · %u m", unsigned(metres));
+            if (compact) strlcpy(out, "Cảnh báo", size);
+            else snprintf(out, size, "Nguy hiểm · %u m", unsigned(metres));
             break;
         default:
-            if (compact) snprintf(out, size, "CAM %um", unsigned(metres));
-            else snprintf(out, size, "CAM · %u m", unsigned(metres));
+            if (compact) snprintf(out, size, "Cam %um", unsigned(metres));
+            else snprintf(out, size, "Camera · %u m", unsigned(metres));
             break;
     }
 }
@@ -474,7 +477,32 @@ void showFollowingTurn(lv_obj_t* caption,const TripInfo& trip,bool visible) {
     }
 }
 
+// The card is only as wide as its text, so the map stays visible beside it.
+void layoutNavCard(bool twoTurns) {
+    int width=0;
+    for(auto text : {navDistance,navStreet,navThen}) {
+        if(text==navThen && !twoTurns) continue;
+        lv_point_t size{};
+        lv_text_get_size(&size,lv_label_get_text(text),lv_obj_get_style_text_font(text,LV_PART_MAIN),0,0,LV_COORD_MAX,LV_TEXT_FLAG_NONE);
+        width=std::max(width,int(size.x)+1);
+    }
+    width=std::min(width,238);
+    for(auto text : {navDistance,navStreet,navThen}) lv_obj_set_width(text,width);
+    lv_obj_set_size(navCard,56+width+18,twoTurns ? 70 : 52);
+}
+
+// A message or call strip lies along the bottom: speed and warnings move above it, at once.
+void placeNavWarnings() {
+    const int lift=!lv_obj_is_hidden(noticePopup) || !lv_obj_is_hidden(callBanner) ? 48 : 0;
+    const int pill=mapPanMode ? 158 : mapTripActive && mapMenuOpen ? 130 : 180-lift;
+    auto place=[](lv_obj_t* item,int y) { if(item && lv_obj_get_style_y(item,LV_PART_MAIN)!=y) lv_obj_set_y(item,y); };
+    place(navSpeedRing,144-lift);
+    place(navLimitSign,165-lift);
+    place(navCameraPill,pill);
+}
+
 void updateNavOverlay(uint32_t now) {
+    placeNavWarnings();
     static uint32_t last=0;
     if(now-last<250) return;
     last=now;
@@ -485,15 +513,16 @@ void updateNavOverlay(uint32_t now) {
     const bool show=mapLive && !modal;
     const bool twoTurns=tripInfo && !google && trip.followingManeuver!=255;
     lv_obj_set_hidden(navCard,!show || (!tripInfo && !google));
-    lv_obj_set_hidden(navBar,!show);
     const bool dock=mapTripActive && mapMenuOpen && !mapPanMode;
-    lv_obj_set_hidden(navSpeedRing,!show || dock);
+    const bool controls=dock || mapPanMode;          // buttons take the place of the bottom bar
+    lv_obj_set_hidden(navBar,!show || controls);
+    lv_obj_set_hidden(navSpeedRing,!show || controls);
     SafetyInfo safety{};
     const bool hasSafety=navStreamSafety(safety);
-    const bool showLimit=show && !dock && hasSafety && safety.speedLimitKmh>0;
-    const bool showCam=show && !dock && hasSafety && safety.cameraWarning && safety.cameraMetres<0xFFFF;
+    const bool showLimit=show && !controls && hasSafety && safety.speedLimitKmh>0;
+    const bool showCam=show && hasSafety && safety.cameraWarning && safety.cameraMetres<0xFFFF;
     if(navLimitSign) lv_obj_set_hidden(navLimitSign,!showLimit);
-    if(navCameraPill) lv_obj_set_hidden(navCameraPill,!showCam);
+    if(navCameraPill) { lv_obj_set_hidden(navCameraPill,!showCam); }
     if(!show) return;
     char text[96];
     if(showLimit && navLimitLabel) {
@@ -508,33 +537,33 @@ void updateNavOverlay(uint32_t now) {
         lv_obj_set_style_border_color(navCameraPill,lv_color_hex(border),0);
         setIfChanged(navCameraLabel,text);
     }
-    lv_obj_set_height(navCard,twoTurns ? 73 : 58);
     showFollowingTurn(navThen,trip,twoTurns);
     if(google) {
         const bool allowed=hasGoogleGuide && hudSettingsAllowNotification(googleGuide.app);
         const bool stale=allowed && millis()-googleGuideAt>120000;
         setIfChanged(navDistance,!allowed ? "Google Maps" : stale ? "Chỉ dẫn đã cũ" : (googleGuide.title[0] ? googleGuide.title : "Google Maps"));
-        if(allowed && !stale) setFontSafeText(navStreet,googleGuide.message[0] ? googleGuide.message : "",true);
-        else setIfChanged(navStreet,"Chờ thông báo chỉ đường...");
+        if(allowed && !stale) setStreet(navStreet,googleGuide.message[0] ? googleGuide.message : "",true);
+        else setStreet(navStreet,"Chờ thông báo chỉ đường...",true);
         setIfChanged(navArrowIcon,LV_SYMBOL_GPS); setTurnIcon(navTurn,-1);
         bgColorIfChanged(navArrow,0x3FA2F5);
     } else if(tripInfo) {
         if(trip.maneuver==6 && trip.turnMetres<=30) strlcpy(text,"Đã đến nơi",sizeof(text));
         else formatDistance(text,sizeof(text),trip.turnMetres);
         setIfChanged(navDistance,text);
-        setFontSafeText(navStreet,trip.instruction,true);
+        setStreet(navStreet,trip.instruction,true);
         static const char* icons[]={LV_SYMBOL_UP,LV_SYMBOL_LEFT,LV_SYMBOL_RIGHT,LV_SYMBOL_LEFT,LV_SYMBOL_RIGHT,LV_SYMBOL_REFRESH,LV_SYMBOL_GPS};
         (void)icons; setTurnIcon(navTurn,trip.maneuver<TURN_KINDS ? trip.maneuver : 0);
         bgColorIfChanged(navArrow,0x45D483);
     }
+    layoutNavCard(twoTurns);
     // Close to the turn: the card lights up.
     const bool soon=tripInfo && !google && trip.turnMetres<=100 && trip.maneuver!=6;
-    lv_obj_set_style_border_color(navCard,lv_color_hex(soon ? 0x45D483 : 0x343C46),0);
-    lv_obj_set_style_border_width(navCard,soon ? 2 : 1,0);
+    lv_obj_set_style_outline_color(navCard,lv_color_hex(0x30D159),0);
+    lv_obj_set_style_outline_width(navCard,soon ? 3 : 0,0);
     if(tripInfo && trip.simulating) {
         char left[24]; formatDistance(left,sizeof(left),trip.remainingMetres);
-        if(trip.remainingMetres==0) strlcpy(text,"CHẠY THỬ · Đã đến nơi",sizeof(text));
-        else snprintf(text,sizeof(text),"CHẠY THỬ · Còn %s",left);
+        if(trip.remainingMetres==0) strlcpy(text,"Chạy thử · Đã đến nơi",sizeof(text));
+        else snprintf(text,sizeof(text),"Chạy thử · Còn %s",left);
     } else if(tripInfo && trip.etaMinute<1440 && clockValid) {
         const time_t local=time(nullptr)+utcOffset; tm d{}; gmtime_r(&local,&d);
         int minutes=int(trip.etaMinute)-(d.tm_hour*60+d.tm_min); if(minutes<0) minutes+=1440;
@@ -547,8 +576,9 @@ void updateNavOverlay(uint32_t now) {
     if(tenths>=0) snprintf(text,sizeof(text),"%d",(tenths+5)/10); else strlcpy(text,"--",sizeof(text));
     setIfChanged(navSpeed,text);
     const bool fast=hasSafety ? safety.overspeed : (tenths>600);
-    textColorIfChanged(navSpeed,fast ? 0xFF3B30 : 0xFFFFFF);
-    lv_obj_set_style_border_color(navSpeedRing,lv_color_hex(fast ? 0xFF3B30 : 0x343C46),0);
+    bgColorIfChanged(navSpeedRing,fast ? 0xD70015 : 0x000000);     // white on red reads better than red digits
+    const lv_font_t* speedFont=tenths>=995 ? &hud_font_vietnamese_24 : &hud_font_num_38;      // three digits
+    if(lv_obj_get_style_text_font(navSpeed,LV_PART_MAIN)!=speedFont) lv_obj_set_style_text_font(navSpeed,speedFont,0);
     statusText(text,sizeof(text));
     setIfChanged(navStatus,text);
 }
@@ -617,7 +647,7 @@ void updateMapChrome(uint32_t now) {
     if(mapTripActive && !mapLive && !modal) {
         lv_obj_set_hidden(lv_obj_get_parent(mapTitle),false);
         setIfChanged(mapTitle,"Đang chờ bản đồ");
-        setIfChanged(mapBody,"iPhone đang lấy GPS và vẽ bản đồ…");
+        setIfChanged(mapBody,"iPhone đang lấy GPS và vẽ bản đồ...");
     }
     if(home || ancsNavActive) {
         lv_obj_set_hidden(mapSource,true); lv_obj_set_hidden(lv_obj_get_parent(mapTitle),true);
@@ -656,7 +686,7 @@ void onMapHomeMic(lv_event_t* event) {
     } else if(code==LV_EVENT_RELEASED && mapHomeRecording) {
         mapMicRelease(mapHomeUi.heading);
         if(!mapMicLatched) { mapHomeRecording=false; lv_obj_set_hidden(mapSearchPanel,false); mapSearchRevision=UINT32_MAX; }
-    } else if(code==LV_EVENT_PRESS_LOST && mapHomeRecording && !mapMicLatched) {
+    } else if((code==LV_EVENT_PRESS_LOST || code==LV_EVENT_INDEV_RESET) && mapHomeRecording && !mapMicLatched) {
         aiVoiceCancel(); mapHomeRecording=false;
     }
 }
@@ -682,15 +712,15 @@ void onMapSearchMic(lv_event_t* event) {
     static bool recording=false;
     if(code==LV_EVENT_PRESSED) {
         recording=mapMicPress(mapSearchStatus);
-        if(recording) lv_label_set_text(mapSearchStatus,"Đang chuẩn bị mic…");
+        if(recording) lv_label_set_text(mapSearchStatus,"Đang chuẩn bị mic...");
     } else if(code==LV_EVENT_RELEASED && recording) {
         mapMicRelease(mapSearchStatus);
         if(!mapMicLatched) recording=false;
-    } else if(code==LV_EVENT_PRESS_LOST && recording && !mapMicLatched) { aiVoiceCancel(); recording=false; }
+    } else if((code==LV_EVENT_PRESS_LOST || code==LV_EVENT_INDEV_RESET) && recording && !mapMicLatched) { aiVoiceCancel(); recording=false; }
 }
 void onMapSearchChoose(lv_event_t* event) {
     const int index=reinterpret_cast<intptr_t>(lv_event_get_user_data(event));
-    if(aiVoiceDestinationControl(1,index)) lv_label_set_text(mapSearchStatus,"Đang tính tuyến…");
+    if(aiVoiceDestinationControl(1,index)) lv_label_set_text(mapSearchStatus,"Đang tính tuyến...");
     else lv_label_set_text(mapSearchStatus,"Chưa gửi được lựa chọn. Hãy thử lại.");
 }
 void onMapSearchStart(lv_event_t*) {
@@ -721,7 +751,7 @@ void onMapTouch(lv_event_t* event) {
     } else if(code==LV_EVENT_PRESSING && mapHoldArmed) {
         lv_point_t point; lv_indev_get_point(input,&point);
         const uint32_t held=millis()-mapHoldStart;
-        if(abs(point.x-mapHoldPoint.x)>15 || abs(point.y-mapHoldPoint.y)>15 || mapPinch.active) {
+        if(abs(point.x-mapHoldPoint.x)>20 || abs(point.y-mapHoldPoint.y)>20 || mapPinch.active) {
             mapHoldArmed=false; lv_obj_set_hidden(mapHoldRing,true);
         } else if(held>=3000) {
             mapHoldArmed=false; mapHoldFired=true; lv_obj_set_hidden(mapHoldRing,true);
@@ -730,7 +760,7 @@ void onMapTouch(lv_event_t* event) {
             lv_arc_set_value(mapHoldArc,int((held-500)*100/2500));
             if(lv_obj_is_hidden(mapHoldRing)) { lv_obj_set_hidden(mapHoldRing,false); lv_obj_move_foreground(mapHoldRing); }
         }
-    } else if(code==LV_EVENT_RELEASED || code==LV_EVENT_PRESS_LOST) {
+    } else if(code==LV_EVENT_RELEASED || code==LV_EVENT_PRESS_LOST || code==LV_EVENT_INDEV_RESET) {
         mapHoldArmed=false; lv_obj_set_hidden(mapHoldRing,true);
     }
     // Short tap (not a hold): show/hide the dock.
@@ -751,7 +781,7 @@ void onMapTouch(lv_event_t* event) {
         lv_obj_set_pos(mapImage,dragBase.x+point.x-mapDragStart.x,dragBase.y+point.y-mapDragStart.y);
         mapPreviewActive=true; mapPreviewAt=millis();
     }
-    else if(code==LV_EVENT_PRESS_LOST) { mapDragging=false; }
+    else if(code==LV_EVENT_PRESS_LOST || code==LV_EVENT_INDEV_RESET) { mapDragging=false; }
     else if(code==LV_EVENT_RELEASED && mapDragging) {
         mapDragging=false;
         // The map fills the screen 1:1, so a drag in pixels is a drag in map pixels.

@@ -15,7 +15,14 @@ Bluetooth. HUD cũng hiển thị đồng hồ, thông báo và điều khiển 
 | **Chạy thử tuyến** | Từ màn xem tuyến trên iPhone, bấm **Chạy thử trên HUD** rồi chọn tốc độ **1×, 2× hoặc 4×**. Có thể thử tại bàn mà không cần di chuyển. |
 | **Đồng hồ** | Giờ đồng bộ từ iPhone, lịch âm Việt Nam, mặt **Đi xe**, **iPhone**, **Infograph** và ảnh nền tùy chọn. |
 | **Thông báo và nhạc** | Đọc thông báo iPhone qua ANCS, lọc theo app và điều khiển phát nhạc qua AMS. Các nút nhạc phụ thuộc lệnh mà trình phát hỗ trợ. |
-| **Trợ lý AI** | Vuốt từ mép dưới lên, giữ màn hình để nói và thả để gửi. iPhone nhận dạng tiếng Việt, gọi model đã cấu hình và có thể gửi giọng đọc về loa HUD. |
+| **Menu ứng dụng** | Vuốt từ mép dưới lên để mở menu hai trang, 12 ứng dụng. Mọi ứng dụng trượt vào từ bên phải; bấm mũi tên góc trái hoặc vuốt phải để về menu. |
+| **Trợ lý AI** | Mở từ menu, giữ màn hình để nói và thả để gửi. iPhone nhận dạng tiếng Việt, gọi model đã cấu hình và có thể gửi giọng đọc về loa HUD. |
+| **Báo thức** | Tối đa 6 báo thức, chọn ngày trong tuần, báo lại sau 5 phút. Chạy không cần app iPhone, nhưng sau khi mất nguồn HUD phải nhận lại giờ từ iPhone. |
+| **Nhắc việc** | Nhắc đổ xăng và thay nhớt theo quãng đường GPS mà app iPhone gửi; kèm Lời nhắc của iPhone, chạm để đánh dấu đã xong. |
+| **Thời tiết** | Dự báo 12 giờ tới: nhiệt độ, khả năng mưa. Cần app iPhone. |
+| **Tìm iPhone** | iPhone đổ chuông theo mức âm lượng đang đặt. Cần app iPhone. |
+| **Máy ảnh** | HUD làm màn hình ngắm, chụp, hẹn giờ 3 giây, đổi camera. HUD Connect phải đang mở trên màn hình iPhone. |
+| **YouTube** | Giữ Mic để tìm bằng giọng nói (cần khóa YouTube Data API riêng), chọn bài trên HUD. Phát trong HUD Connect khi app đang mở trên màn hình; tiếng ra loa hoặc tai nghe của iPhone, không ra loa HUD. |
 | **Cài đặt nhanh** | Vuốt từ mép trên xuống để chỉnh độ sáng, loa, thời gian sáng và Bluetooth hoặc mở **Thông tin thiết bị**. App iPhone cũng có cài đặt mặt đồng hồ, màu, lọc thông báo và PIN chủ xe. |
 
 Vuốt ngang để chuyển giữa **Đồng hồ → Thông báo → Bản đồ → Nhạc**. Trong lúc
@@ -45,9 +52,18 @@ Serial Monitor, giữ **BOOT**, nhấn rồi thả **RESET**, thả **BOOT** và
 ### 2. Cài app iPhone
 
 1. Trên Mac, mở [ios/HUDNavigator.xcodeproj](ios/HUDNavigator.xcodeproj)
-   bằng Xcode. Project đặt mục tiêu **iOS 17 trở lên**.
-2. Chọn Team ký của bạn cho app và các extension. Nếu cần đổi Bundle Identifier,
-   giữ các extension cùng tiền tố với app chính.
+   bằng **Xcode 26 trở lên** (cần macOS 15.6 trở lên). App chạy trên **iOS 17 trở lên**.
+2. Dự án đang để Team ký và mã app của người khác nên phải đổi sang của bạn.
+   Trước khi mở Xcode, đổi mã app cho cả ba phần bằng một lệnh, thay `tencuaban`
+   bằng chữ thường không dấu:
+
+   ```bash
+   sed -i '' 's/personal9up43x47t2/tencuaban/g' ios/HUDNavigator.xcodeproj/project.pbxproj
+   ```
+
+   Rồi trong **Signing & Capabilities**, chọn Team là Apple ID của bạn cho cả ba
+   target **HUDNavigator**, **HUDShare**, **HUDScreen**. Apple ID miễn phí dùng được,
+   nhưng khoảng 7 ngày phải bấm **Run** lại một lần.
 3. Chọn iPhone thật rồi bấm **Run** trên scheme **HUDNavigator**. Bật Developer
    Mode nếu iPhone yêu cầu.
 4. Mở **Cài đặt → Bluetooth** trên iPhone, chọn **HUD iPhone** và nhập mã hiện
@@ -56,7 +72,9 @@ Serial Monitor, giữ **BOOT**, nhấn rồi thả **RESET**, thả **BOOT** và
    **Chỉ đường** hoặc **Cài đặt**.
 
 Cập nhật **cả firmware lẫn app** khi dùng bản đồ cuộn và điều khiển bản đồ từ
-HUD. Xem [chi tiết ký và cài app iPhone](ios/README.md#cài-thử-bằng-apple-account-thường).
+HUD. Các ứng dụng Thời tiết, Nhắc việc,
+Tìm iPhone, Máy ảnh và YouTube nằm ở tab **Ứng dụng** của HUD Connect; lần đầu mở,
+iPhone hỏi quyền camera, ảnh và lời nhắc. Xem [chi tiết ký và cài app iPhone](ios/README.md#cài-thử-bằng-apple-account-thường).
 
 ## Dẫn đường và chạy nền
 

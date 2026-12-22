@@ -49,3 +49,7 @@ uint8_t navStreamTakeAlertTone();
 bool navStreamWeather(WeatherInfo& out);
 // A wallpaper JPEG (320x240) received from the phone, copied into out. UI thread only.
 bool navStreamTakeWallpaper(uint8_t* out, size_t capacity, size_t& size);
+// Newest camera picture (320x240 JPEG) from the phone, copied into out. UI thread only.
+bool navStreamTakeCamera(uint8_t* out, size_t capacity, size_t& size);
+// Command of an app on the HUD, sent on the acknowledgement channel.
+bool navStreamAppCommand(const uint8_t* bytes, size_t size);

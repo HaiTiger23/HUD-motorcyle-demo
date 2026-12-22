@@ -1,19 +1,19 @@
 #include "companion_ui_internal.h"
+#include "transition.h"
 
 namespace hud_ui {
-uint32_t BG = 0x080E18;
-uint32_t PANEL = 0x111E30;
-uint32_t CYAN = 0x41DAF5;
-uint32_t WHITE = 0xEBF3FC;
-uint32_t MUTED = 0x8C9FB5;
-uint32_t BUTTON = 0x214358;
+uint32_t BG = 0x000001;
+uint32_t PANEL = 0x202022;
+uint32_t CYAN = 0x3DB8FF;
+uint32_t WHITE = 0xFFFFFE;
+uint32_t MUTED = 0xA9A9B2;
+uint32_t BUTTON = 0x39393C;
 int viewWidth=320,viewHeight=240,pageWidth=300,pageHeight=200;
-lv_obj_t *inboxDeleteAll,*aiCloseButton,*aiHint,*aiListeningHint,*popupCloseButton,*mapPortraitHint;
-uint32_t OVERLAY = 0x173347;
+lv_obj_t *inboxDeleteAll,*aiCloseButton,*aiListeningHint,*popupCloseButton,*mapPortraitHint;
+uint32_t OVERLAY = 0x212123;
 lv_obj_t* root;
 lv_obj_t* pages[PAGE_COUNT];
 lv_obj_t* pageDots[PAGE_COUNT];
-lv_obj_t* pageHeading;
 lv_obj_t* smallClock;
 lv_obj_t* lunarLabel;
 uint32_t swipeCount = 0;
@@ -24,8 +24,7 @@ lv_obj_t* clockLabel;
 lv_obj_t* dateLabel;
 lv_obj_t* extraLabel;
 lv_obj_t* analog;
-lv_obj_t* hands[3];
-lv_point_precise_t handPoints[3][2];
+lv_obj_t *dialRingBox, *rideSpeedBar;
 lv_obj_t *speedDigital, *speedDigitalValue, *speedDigitalStatus, *speedDigitalClock, *speedDigitalDate;
 lv_obj_t *speedDial, *speedDialValue, *speedDialClock, *speedDialNeedle;
 lv_point_precise_t speedDialNeedlePoints[2];
@@ -56,6 +55,7 @@ lv_obj_t* popupText;
 lv_obj_t* popupBadge;   // coloured circle with the app's initial
 uint32_t popupUntil = 0;
 uint32_t popupUid = 0;
+uint32_t overlayShownAt = 0;
 lv_obj_t* inboxApp;
 lv_obj_t* inboxTitle;
 lv_obj_t* inboxBody;
@@ -261,14 +261,16 @@ void recolor(lv_obj_t* obj, const Palette& old) {
 void applySettings() {
     const auto& config = hudSettingsGet();
     const Palette palettes[] = {
-        {0x080E18,0x111E30,0x41DAF5,0xEBF3FC,0x8C9FB5,0x214358,0x173347},
-        {0x071510,0x10291F,0x63EBAB,0xEBF3FC,0x8C9FB5,0x214358,0x173347},
-        {0x181008,0x302116,0xFFBC66,0xEBF3FC,0x8C9FB5,0x214358,0x173347},
-        {0x150C19,0x2B1830,0xF4A0D5,0xEBF3FC,0x8C9FB5,0x214358,0x173347},
-        {0xEDF3FA,0xFFFFFF,0x0069A8,0x142033,0x52657A,0xDFEAF5,0xE5EFF9},
-        {0xECF6F0,0xFFFFFF,0x007A50,0x142B21,0x526B5D,0xDDEFE5,0xE5F3EB},
-        {0xFFF5E8,0xFFFCF5,0x995000,0x352515,0x786448,0xF4E5CF,0xFFF0D8},
-        {0xFFF0F5,0xFFFFFF,0xA32665,0x35202D,0x755B6C,0xF4DEEA,0xFBE8F1}
+        // Black pages, grey cards and one accent. The odd last digits keep the theme's colours
+        // apart from fixed black and white, which recolor() must leave alone.
+        {0x000001,0x202022,0x3DB8FF,0xFFFFFE,0xA9A9B2,0x39393C,0x212123},
+        {0x000001,0x202022,0x30D158,0xFFFFFE,0xA9A9B2,0x39393C,0x212123},
+        {0x000001,0x202022,0xFF9F0A,0xFFFFFE,0xA9A9B2,0x39393C,0x212123},
+        {0x000001,0x202022,0xFF6B9A,0xFFFFFE,0xA9A9B2,0x39393C,0x212123},
+        {0xEFF2F7,0xFFFFFE,0x0062CC,0x010102,0x5F5F66,0xE0E4E8,0xFFFFFD},
+        {0xEFF2F7,0xFFFFFE,0x1B7A35,0x010102,0x5F5F66,0xE0E4E8,0xFFFFFD},
+        {0xEFF2F7,0xFFFFFE,0xA04A00,0x010102,0x5F5F66,0xE0E4E8,0xFFFFFD},
+        {0xEFF2F7,0xFFFFFE,0xC2185B,0x010102,0x5F5F66,0xE0E4E8,0xFFFFFD}
     };
     const Palette old{BG,PANEL,CYAN,WHITE,MUTED,BUTTON,OVERLAY};
     // Over a photo, light themes switch to their dark twin so text stays readable.
@@ -277,8 +279,14 @@ void applySettings() {
     BG=next.bg; PANEL=next.panel; CYAN=next.accent; WHITE=next.text;
     MUTED=next.muted; BUTTON=next.button; OVERLAY=next.overlay;
     recolor(root, old); recolor(pairingPanel, old);   // the notification pill keeps its own colours
-    if(qsPanel) recolor(qsPanel, old);
-    lv_obj_set_style_border_color(pairingPanel, lv_color_hex(CYAN), 0);
+    for(auto panel : {qsPanel, infoPanel, pinPanel, lockSheet}) if(panel) recolor(panel, old);
+    lv_obj_set_style_bg_color(musicVolumeBar, lv_color_hex(PANEL), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(musicVolumeBar, lv_color_hex(config.theme >= 4 ? 0xC8CCD0 : 0x48484C), LV_PART_INDICATOR);
+    for (auto card : {noticePopup, callBanner, pairingPanel, mapStopDialog}) {
+        if (!card) continue;       // keeps the card apart from a page of the same grey
+        lv_obj_set_style_outline_width(card, 4, 0);
+        lv_obj_set_style_outline_color(card, lv_color_hex(BG), 0);
+    }
     if(mapPanButton) lv_obj_set_style_border_color(mapPanButton,lv_color_hex(CYAN),LV_STATE_CHECKED);
     if(aiPulse) {
         lv_obj_set_style_bg_color(aiPulse,lv_color_hex(CYAN),0);
@@ -295,48 +303,21 @@ void applySettings() {
     const bool speedFace = speedDigitalFace || speedDialFace;
     const bool round = config.face == 2 || config.face == 5;
     const bool classic = config.face == 5;
-    lv_obj_set_hidden(analog, !round || speedFace);
-    lv_obj_set_x(analog, classic ? 78 : 8);
-    lv_obj_set_y(analog, classic ? 4 : 20);
-    lv_obj_set_hidden(clockLabel, classic || speedFace);
-    lv_obj_set_pos(clockLabel, round ? 174 : 0, round ? 46 : (config.face >= 3 ? 4 : 32));
-    lv_obj_set_width(clockLabel, round ? 118 : 300);
-    lv_obj_set_style_text_font(clockLabel, round || config.face == 4 ? &lv_font_montserrat_34 : &hud_font_clock_80, 0);
-    lv_obj_set_style_text_color(clockLabel, lv_color_hex(config.face == 1 ? CYAN : WHITE), 0);
-    lv_obj_set_pos(dateLabel, round && !classic ? 174 : 0, classic ? 150 : round ? 103 : config.face >= 3 ? 150 : 140);
-    lv_obj_set_width(dateLabel, round && !classic ? 118 : 300);
-    lv_obj_set_style_text_font(dateLabel, round || config.face >= 3 ? textFont : &hud_font_vietnamese_24, 0);
-    lv_obj_set_style_text_color(dateLabel, lv_color_hex(config.face == 1 ? WHITE : CYAN), 0);
-    for (int i = 0; i < 3; ++i) lv_obj_set_style_line_color(hands[i], lv_color_hex(i == 2 ? CYAN : WHITE), 0);
-    lv_obj_set_hidden(extraLabel, (config.face != 3 && config.face != 4) || speedFace);
-    lv_obj_set_y(extraLabel, config.face == 4 ? 48 : 104);
-    lv_obj_set_style_text_font(extraLabel, config.face == 4 ? &hud_font_clock_80 : &lv_font_montserrat_34, 0);
-    lv_obj_set_style_text_color(extraLabel, lv_color_hex(CYAN), 0);
-    lv_obj_set_hidden(dateLabel, speedFace);
-    lv_obj_set_hidden(lunarLabel, speedFace);
+    // The watch faces draw the time themselves; the plain line only shows until the clock is set.
+    const bool own = rideVisible || config.face == RIDE_FACE || config.face == PHONE_FACE || config.face == INFO_FACE || speedFace;
+    styleDials(clockValid && !own ? config.face : -1, config.theme >= 4);
+    for (auto obj : {clockLabel, extraLabel, lunarLabel}) lv_obj_set_hidden(obj, true);
+    lv_obj_set_hidden(dateLabel, own || clockValid);
+    lv_obj_set_y(dateLabel, 78);
+    lv_obj_set_style_text_color(dateLabel, lv_color_hex(CYAN), 0);
     lv_obj_set_hidden(speedDigital, !speedDigitalFace);
     lv_obj_set_hidden(speedDial, !speedDialFace);
-    if (config.face == RIDE_FACE || config.face == PHONE_FACE || config.face == INFO_FACE) {
-        for (auto obj : {analog, clockLabel, dateLabel, extraLabel, lunarLabel}) lv_obj_set_hidden(obj, true);
-    }
     lv_obj_set_style_text_color(speedDigitalValue, lv_color_hex(WHITE), 0);
     lv_obj_set_style_text_color(speedDigitalClock, lv_color_hex(CYAN), 0);
     lv_obj_set_style_text_color(speedDigitalDate, lv_color_hex(MUTED), 0);
     lv_obj_set_style_text_color(speedDialValue, lv_color_hex(WHITE), 0);
     lv_obj_set_style_text_color(speedDialClock, lv_color_hex(CYAN), 0);
     lv_obj_set_style_line_color(speedDialNeedle, lv_color_hex(CYAN), 0);
-    if(viewHeight>viewWidth) {
-        lv_point_t size{}; lv_text_get_size(&size,"88:88",&hud_font_clock_80,0,0,1000,LV_TEXT_FLAG_NONE);
-        const lv_font_t* digits=size.x<=pageWidth ? &hud_font_clock_80 : &lv_font_montserrat_48;
-        lv_obj_set_pos(analog,(pageWidth-144)/2,10);
-        lv_obj_set_pos(clockLabel,0,round ? 163 : config.face==4 ? 4 : 40);
-        lv_obj_set_width(clockLabel,pageWidth);
-        lv_obj_set_style_text_font(clockLabel,round || config.face==4 ? &lv_font_montserrat_34 : digits,0);
-        lv_obj_set_pos(dateLabel,0,round ? (classic ? 177 : 207) : 187);
-        lv_obj_set_width(dateLabel,pageWidth);
-        lv_obj_set_style_text_font(dateLabel,round ? textFont : &hud_font_vietnamese_24,0);
-        lv_obj_set_y(extraLabel,config.face==4 ? 65 : 133);
-    }
     // Existing inbox rows must obey a newly changed filter immediately.
     for (size_t i = 0; i < count;) {
         if (hudSettingsAllowNotification(notices[i].app)) { ++i; continue; }
@@ -344,6 +325,7 @@ void applySettings() {
         --count;
     }
     appliedRevision = hudSettingsRevision();
+    inboxRowsChanged();
     if (hasNavigationNotice && !mapLive && !hudSettingsAllowNotification(navigationNotice.app)) clearMaps(true);
     renderedSecond = -1;
 }
@@ -355,11 +337,13 @@ bool fontRendersGlyph(uint32_t codepoint, const lv_font_t* font) {
     auto buffer = lv_draw_buf_create(glyph.box_w, glyph.box_h, LV_COLOR_FORMAT_A8, 0);
     if (!buffer) return false;
     memset(buffer->data, 0, buffer->data_size);
-    const bool decoded = lv_font_get_glyph_bitmap(&glyph, buffer) != nullptr;
+    // The bitmap may come from the glyph cache instead of our buffer.
+    auto bitmap = static_cast<const lv_draw_buf_t*>(lv_font_get_glyph_bitmap(&glyph, buffer));
+    const bool decoded = bitmap != nullptr;
     bool visible = false;
     if (decoded) {
-        for (uint32_t i = 0; i < buffer->data_size; ++i) {
-            if (buffer->data[i]) { visible = true; break; }
+        for (uint32_t i = 0; i < bitmap->data_size; ++i) {
+            if (bitmap->data[i]) { visible = true; break; }
         }
     }
     lv_font_glyph_release_draw_data(&glyph);
@@ -405,16 +389,15 @@ void showPage(int index) {
         lv_obj_set_hidden(pageDots[i],true);
         lv_obj_set_style_bg_color(pageDots[i], lv_color_hex(i == currentPage ? CYAN : MUTED), 0);
     }
-    const char* names[] = {"ĐỒNG HỒ", "THÔNG BÁO", "BẢN ĐỒ", "NHẠC", "TRỢ LÝ AI"};
-    lv_label_set_text(pageHeading, currentPage==2 && mapPanMode ? "KÉO BẢN ĐỒ" : currentPage==0 && hudLocked() ? "ĐÃ KHÓA" : currentPage==0 && rideVisible ? "ĐI XE" : names[currentPage]);
     if (deleteDialog && currentPage != 1) lv_obj_set_hidden(deleteDialog, true);
+    appsPageShown();
 }
 
 
 void onGesture(lv_event_t* event) {
     if(hudLocked()) return;
     if(infoPanel && lv_obj_is_visible(infoPanel)) return;
-    if(currentPage==AI_PAGE || aiGesture.consumes()) return;
+    if(currentPage>=NORMAL_PAGES || aiGesture.consumes()) return;
     if(qsPanel && !lv_obj_is_hidden(qsPanel)) return;
     if (mapPanMode && lv_event_get_target(event)==mapTouchSurface) return;
     auto input = lv_indev_active();
@@ -426,13 +409,53 @@ void onGesture(lv_event_t* event) {
     if (direction != LV_DIR_LEFT && direction != LV_DIR_RIGHT) return;
     lv_indev_wait_release(input);
     ++swipeCount;
+    // Only reached without the DMA display driver; otherwise pageSwipeTouch() owns swipes.
     if (direction == LV_DIR_LEFT) showPage((currentPage + 1)%NORMAL_PAGES);
     if (direction == LV_DIR_RIGHT) showPage((currentPage + NORMAL_PAGES - 1)%NORMAL_PAGES);
     Serial.printf("HUD swipe: page=%d; count=%u\n", currentPage, swipeCount);
 }
 
+// Text that fits its box at 18 px stays there; longer text goes to 14 px, which shows about
+// 60 % more, before the reader has to scroll.
+void fitText(lv_obj_t* text, const char* value, int width, int height) {
+    lv_obj_set_width(text, width);
+    lv_obj_set_style_text_line_space(text, -2, 0);
+    lv_obj_set_style_text_font(text, textFont, 0);
+    setFontSafeText(text, value, false);
+    lv_point_t size{};
+    lv_text_get_size(&size, lv_label_get_text(text), textFont, 0, -2, width, LV_TEXT_FLAG_NONE);
+    if (size.y <= height) return;
+    lv_obj_set_style_text_font(text, &hud_font_vietnamese_14, 0);
+    setFontSafeText(text, value, false);
+}
+
+void showDistance(lv_obj_t* target, const char* text) {
+    bool digits = isdigit(uint8_t(text[0]));
+    for (const char* p = text; *p; ++p) if (uint8_t(*p) >= 0x80) digits = false;
+    const lv_font_t* font = digits ? &hud_font_num_38 : &hud_font_vietnamese_24;
+    if (lv_obj_get_style_text_font(target, LV_PART_MAIN) != font) {
+        lv_obj_set_style_text_font(target, font, 0);
+        lv_obj_set_style_pad_top(target, digits ? 0 : 4, 0);
+    }
+    setFontSafeText(target, text, true);
+}
+
+void setStreet(lv_obj_t* target, const char* instruction, bool compact) {
+    // The arrow already says which way: keep the street name, which was being cut off.
+    const char* into = strstr(instruction, " vào ");
+    const char* street = into && into[strlen(" vào ")] ? into + strlen(" vào ") : instruction;
+    lv_point_t size{};
+    lv_text_get_size(&size, street, textFont, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    const lv_font_t* font = compact || size.x > lv_obj_get_style_width(target, LV_PART_MAIN) ? &hud_font_vietnamese_14 : textFont;
+    if (lv_obj_get_style_text_font(target, LV_PART_MAIN) != font) lv_obj_set_style_text_font(target, font, 0);
+    setFontSafeText(target, street, true);
+}
+
 lv_obj_t* messageArea(lv_obj_t* parent, int y, int height, lv_obj_t*& title, lv_obj_t*& body) {
-    auto area = box(parent, 10, y, 280, height, PANEL);
+    auto area = box(parent, 0, y, 300, height, PANEL);
+    lv_obj_set_style_radius(area, 20, 0);
+    lv_obj_set_style_pad_left(area, 14, 0); lv_obj_set_style_pad_ver(area, 6, 0);
+    lv_obj_set_event_bubble(area,false); // a scroll state on the parents redraws the whole screen
     lv_obj_set_scrollable(area, true);
     lv_obj_set_scroll_dir(area, LV_DIR_VER);
     lv_obj_set_style_pad_right(area, 5, 0);
@@ -443,10 +466,18 @@ lv_obj_t* messageArea(lv_obj_t* parent, int y, int height, lv_obj_t*& title, lv_
     return area;
 }
 
+// No shadow and no grey wash: a disabled button only fades its icon.
+void flatButton(lv_obj_t* button) {
+    lv_obj_set_style_shadow_width(button,0,0);
+    lv_obj_set_style_recolor_opa(button,LV_OPA_TRANSP,LV_STATE_DISABLED);
+    lv_obj_set_style_text_opa(button,90,LV_STATE_DISABLED);
+}
+
 lv_obj_t* iconButton(lv_obj_t* parent,int x,int y,int width,const char* icon,lv_event_cb_t action,void* data) {
     auto button=lv_button_create(parent);
     lv_obj_set_pos(button,x,y); lv_obj_set_size(button,width,30);
-    lv_obj_set_style_bg_color(button,lv_color_hex(BUTTON),0);
+    lv_obj_set_style_bg_color(button,lv_color_hex(PANEL),0);
+    lv_obj_set_style_radius(button,LV_RADIUS_CIRCLE,0); flatButton(button);
     lv_obj_set_style_pad_all(button,0,0);
     auto caption=label(button,0,0,width,icon,CYAN,&lv_font_montserrat_18);
     lv_obj_set_style_text_align(caption,LV_TEXT_ALIGN_CENTER,0); lv_obj_center(caption);
@@ -483,43 +514,31 @@ void companionUiBegin() {
     lv_obj_set_gesture_bubble(root, false);
     lv_obj_set_style_radius(root, 0, 0);
     lv_obj_add_event_cb(root, onGesture, LV_EVENT_GESTURE, nullptr);
-    // Header: page title left, clock centred, battery + link dot right (no page dots).
-    pageHeading = label(root, 12, 4, 112, "ĐỒNG HỒ", CYAN);
-    lv_label_set_long_mode(pageHeading, LV_LABEL_LONG_MODE_DOTS); lv_obj_set_height(pageHeading, 24);
+    // Header: clock centred, battery + link dot right (no page dots).
     for (int i = 0; i < PAGE_COUNT; ++i) {
         pageDots[i] = box(root, 160 + i * 10, 15, 4, 4, MUTED);
         lv_obj_set_style_radius(pageDots[i], LV_RADIUS_CIRCLE, 0);
     }
-    smallClock=label(root,124,5,72,"--:--",WHITE,&lv_font_montserrat_18);
+    smallClock=label(root,120,5,80,"--:--",WHITE,&hud_font_num_20);
     lv_obj_set_style_text_align(smallClock,LV_TEXT_ALIGN_CENTER,0);
-    batteryLabel=label(root,240,7,62,"",MUTED,&lv_font_montserrat_12);
+    batteryLabel=label(root,232,8,70,"",MUTED,&hud_font_num_14);
     lv_obj_set_style_text_align(batteryLabel,LV_TEXT_ALIGN_RIGHT,0);
     statusDot = box(root, 306, 12, 7, 7, MUTED);
     lv_obj_set_style_radius(statusDot, LV_RADIUS_CIRCLE, 0);
 
-    for (int i = 0; i < PAGE_COUNT; ++i) pages[i] = box(root, 10, 32, 300, 200, PANEL);
+    for (int i = 0; i < PAGE_COUNT; ++i) pages[i] = box(root, 10, 32, 300, 200, BG);
     clockLabel = label(pages[0], 0, 12, 300, "--:--", WHITE, &hud_font_clock_80);
     lv_obj_set_style_text_align(clockLabel, LV_TEXT_ALIGN_CENTER, 0);
     dateLabel = label(pages[0], 0, 94, 300, "Chưa đồng bộ giờ", CYAN, &hud_font_vietnamese_24);
     lv_obj_set_style_text_align(dateLabel, LV_TEXT_ALIGN_CENTER, 0);
-    extraLabel = label(pages[0], 0, 104, 300, "--", CYAN, &lv_font_montserrat_34);
+    extraLabel = label(pages[0], 0, 104, 300, "--", CYAN, &hud_font_num_38);
     lv_obj_set_style_text_align(extraLabel, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_hidden(extraLabel, true);
-    lunarLabel=label(pages[0],0,174,300,"Âm lịch: --/--",MUTED);
+    lunarLabel=label(pages[0],0,173,300,"Âm lịch: --/--",MUTED);
+    lv_obj_set_height(lunarLabel,36); lv_obj_set_style_radius(lunarLabel,18,0); lv_obj_set_style_pad_top(lunarLabel,5,0);
+    lv_label_set_long_mode(lunarLabel,LV_LABEL_LONG_MODE_DOTS);
     lv_obj_set_style_text_align(lunarLabel,LV_TEXT_ALIGN_CENTER,0);
-    analog = box(pages[0], 8, 20, 144, 144, BG);
-    lv_obj_set_style_radius(analog, LV_RADIUS_CIRCLE, 0);
-    for (int i = 0; i < 12; ++i) {
-        const float angle = i * 3.14159265f / 6;
-        auto dot = box(analog, 70 + int(61 * sinf(angle)), 70 - int(61 * cosf(angle)), 4, 4, MUTED);
-        lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
-    }
-    for (int i = 0; i < 3; ++i) {
-        hands[i] = lv_line_create(analog);
-        lv_obj_set_style_line_width(hands[i], i == 2 ? 2 : 4, 0);
-        lv_obj_set_style_line_rounded(hands[i], true, 0);
-    }
-    lv_obj_set_hidden(analog, true);
+    buildDials();
 
     // Faces 6 and 7 use the same validated GPS stream as the Maps overlay.
     // They are separate containers so switching faces never leaves an old
@@ -566,47 +585,53 @@ void companionUiBegin() {
     lv_obj_set_style_text_align(speedDialClock, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_hidden(speedDial, true);
 
-    rideFace = box(pages[0], 0, 0, 300, 200, PANEL);
-    rideSpeed = label(rideFace, 2, -4, 160, "--", WHITE, &hud_font_clock_80);
-    rideUnit = label(rideFace, 6, 84, 100, "KM/H", MUTED, &hud_font_vietnamese_14);
-    rideClock = label(rideFace, 140, 0, 156, "--:--", WHITE, &lv_font_montserrat_34);
-    lv_obj_set_style_text_align(rideClock, LV_TEXT_ALIGN_RIGHT, 0);
-    rideDate = label(rideFace, 120, 38, 176, "", MUTED, &hud_font_vietnamese_14);
+    rideFace = box(pages[0], 0, 0, 300, 200, BG);
+    rideSpeed = label(rideFace, 2, 0, 176, "--", WHITE, &hud_font_clock_80);
+    rideUnit = label(rideFace, 6, 74, 42, "km/h", MUTED, &hud_font_vietnamese_14);
+    rideClock = label(rideFace, 196, 0, 104, "--:--", WHITE, &hud_font_num_38);
+    lv_obj_set_hidden(rideClock, true);          // the top bar already shows the time
+    rideDate = label(rideFace, 160, 14, 136, "", MUTED, textFont);
     lv_obj_set_style_text_align(rideDate, LV_TEXT_ALIGN_RIGHT, 0);
     rideWeather = label(rideFace, 110, 58, 186, "", MUTED, &hud_font_vietnamese_14);
     lv_obj_set_style_text_align(rideWeather, LV_TEXT_ALIGN_RIGHT, 0);
-    rideLeftTitle = label(rideFace, 120, 82, 176, "Còn lại", MUTED, &hud_font_vietnamese_14);
+    rideLeftTitle = label(rideFace, 120, 78, 176, "Còn lại", MUTED, &hud_font_vietnamese_14);
     lv_obj_set_style_text_align(rideLeftTitle, LV_TEXT_ALIGN_RIGHT, 0);
-    rideLeft = label(rideFace, 120, 100, 176, "--", WHITE, &hud_font_vietnamese_24);
+    rideLeft = label(rideFace, 160, 96, 136, "--", WHITE, &hud_font_vietnamese_24);
     lv_obj_set_style_text_align(rideLeft, LV_TEXT_ALIGN_RIGHT, 0);
-    rideCard = box(rideFace, 0, 136, 300, 64, BUTTON);
-    lv_obj_set_style_radius(rideCard, 14, 0);
+    rideSpeedBar = lv_bar_create(rideFace);         // fills towards 100 km/h
+    lv_obj_set_pos(rideSpeedBar, 50, 80); lv_obj_set_size(rideSpeedBar, 104, 10); lv_bar_set_range(rideSpeedBar, 0, 100);
+    for (auto part : {LV_PART_MAIN, LV_PART_INDICATOR}) {
+        lv_obj_set_style_radius(rideSpeedBar, 5, part); lv_obj_set_style_bg_opa(rideSpeedBar, LV_OPA_COVER, part);
+        lv_obj_set_style_bg_color(rideSpeedBar, lv_color_hex(part == LV_PART_MAIN ? BUTTON : 0x30D159), part);
+    }
+    rideCard = box(rideFace, 0, 130, 300, 70, PANEL);
+    lv_obj_set_style_radius(rideCard, 24, 0);
     // Tap the turn card to open the map page (also from "Chưa có chuyến đi" to search).
     lv_obj_add_flag(rideCard, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_style_bg_color(rideCard, lv_color_hex(OVERLAY), LV_STATE_PRESSED);
-    lv_obj_add_event_cb(rideCard, [](lv_event_t*) { if (!hudLocked()) showPage(2); }, LV_EVENT_CLICKED, nullptr);
-    rideArrow = box(rideCard, 8, 9, 46, 46, 0x45D483);
-    lv_obj_set_style_radius(rideArrow, 12, 0);
+    lv_obj_add_event_cb(rideCard, [](lv_event_t*) { if (!hudLocked()) requestPage(2); }, LV_EVENT_CLICKED, nullptr);
+    rideArrow = box(rideCard, 8, 12, 46, 46, 0x45D483);
+    lv_obj_set_style_radius(rideArrow, LV_RADIUS_CIRCLE, 0);
     rideArrowIcon = label(rideArrow, 0, 0, 46, LV_SYMBOL_GPS, 0x04170C, &lv_font_montserrat_22);
     lv_obj_set_style_text_align(rideArrowIcon, LV_TEXT_ALIGN_CENTER, 0); lv_obj_center(rideArrowIcon);
     rideTurnIcon = makeTurnIcon(rideArrow, rideArrowIcon, 0x04170C);
     setTurnIcon(rideTurnIcon, -1);
-    rideTurn = label(rideCard, 64, 4, 228, "", WHITE, &hud_font_vietnamese_24);
-    lv_label_set_long_mode(rideTurn, LV_LABEL_LONG_MODE_DOTS); lv_obj_set_height(rideTurn, 28);
-    rideStreet = label(rideCard, 64, 36, 228, "", MUTED, &hud_font_vietnamese_14);
-    lv_label_set_long_mode(rideStreet, LV_LABEL_LONG_MODE_DOTS); lv_obj_set_height(rideStreet, 20);
-    rideThen = label(rideCard,64,46,228,"",0x8BDCF7,&hud_font_vietnamese_14);
-    lv_label_set_long_mode(rideThen,LV_LABEL_LONG_MODE_DOTS); lv_obj_set_height(rideThen,18);
+    rideTurn = label(rideCard, 64, 1, 228, "", WHITE, &hud_font_vietnamese_24);
+    lv_label_set_long_mode(rideTurn, LV_LABEL_LONG_MODE_DOTS); lv_obj_set_height(rideTurn, 40);
+    rideStreet = label(rideCard, 64, 42, 228, "", WHITE, &hud_font_vietnamese_14);
+    lv_label_set_long_mode(rideStreet, LV_LABEL_LONG_MODE_DOTS); lv_obj_set_height(rideStreet, 24);
+    rideThen = label(rideCard,64,49,228,"",CYAN,&hud_font_vietnamese_14);
+    lv_label_set_long_mode(rideThen,LV_LABEL_LONG_MODE_DOTS); lv_obj_set_height(rideThen,20);
     lv_obj_set_hidden(rideThen,true);
-    rideLimitSign = box(rideFace, 114, 92, 36, 36, 0xFFFFFF);
+    rideLimitSign = box(rideFace, 242, 0, 54, 54, 0xFFFFFF);
     lv_obj_set_style_radius(rideLimitSign, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_border_width(rideLimitSign, 4, 0);
     lv_obj_set_style_border_color(rideLimitSign, lv_color_hex(0xE53935), 0);
-    rideLimitLabel = label(rideLimitSign, 0, 0, 28, "60", 0x111111, &lv_font_montserrat_14);
+    rideLimitLabel = label(rideLimitSign, 0, 0, 46, "60", 0x111111, &hud_font_vietnamese_24);
     lv_obj_set_style_text_align(rideLimitLabel, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_center(rideLimitLabel);
     lv_obj_set_hidden(rideLimitSign, true);
-    rideCameraLabel = label(rideFace, 6, 108, 104, "", 0xFFFFFF, &hud_font_vietnamese_14);
+    rideCameraLabel = label(rideFace, 4, 97, 150, "", 0xFFFFFF, textFont);
     lv_obj_set_style_bg_color(rideCameraLabel, lv_color_hex(0xB91C1C), 0);
     lv_obj_set_style_bg_opa(rideCameraLabel, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(rideCameraLabel, 8, 0);
@@ -616,46 +641,60 @@ void companionUiBegin() {
     lv_obj_set_hidden(rideCameraLabel, true);
     lv_obj_set_hidden(rideFace, true);
 
-    inboxCount=label(pages[1],8,2,205,"0 thông báo",WHITE);
-    refreshButton=iconButton(pages[1],220,0,34,LV_SYMBOL_REFRESH,onRefresh);
+    inboxCount=label(pages[1],6,2,180,"0 thông báo",WHITE);
+    refreshButton=iconButton(pages[1],188,0,52,LV_SYMBOL_REFRESH,onRefresh);
     refreshCaption=lv_obj_get_child(refreshButton,0);
-    inboxDeleteAll=iconButton(pages[1],262,0,34,LV_SYMBOL_TRASH,askDelete,reinterpret_cast<void*>(1));
-    inboxList=box(pages[1],0,34,300,166,PANEL);
+    inboxDeleteAll=iconButton(pages[1],248,0,52,LV_SYMBOL_TRASH,askDelete,reinterpret_cast<void*>(1));
+    inboxList=box(pages[1],0,36,300,164,BG);
+    lv_obj_set_style_radius(inboxList,0,0);
+    lv_obj_set_event_bubble(inboxList,false); // a scroll state on the parents redraws the whole screen
     lv_obj_set_scrollable(inboxList,true); lv_obj_set_scroll_dir(inboxList,LV_DIR_VER);
-    // Rows: app badge, sender/title, "App · preview", time. 58 px tall, 6 px apart.
+    // Rows: app badge, sender/title, "App · preview", time. inbox_scroll.cpp draws the same rows.
     for (int i=0;i<10;++i) {
-        auto row=box(inboxList,4,i*64,287,58,BUTTON); inboxRows[i]=row;
-        lv_obj_set_style_radius(row,12,0);
+        auto row=box(inboxList,INBOX_ROW_X,i*INBOX_ROW_STEP,INBOX_ROW_W,INBOX_ROW_H,PANEL); inboxRows[i]=row;
+        lv_obj_set_style_radius(row,18,0);
         lv_obj_set_clickable(row,true);
         lv_obj_add_event_cb(row,openNotice,LV_EVENT_CLICKED,reinterpret_cast<void*>(uintptr_t(i)));
-        rowBadges[i]=box(row,8,13,32,32,CYAN); lv_obj_set_style_radius(rowBadges[i],LV_RADIUS_CIRCLE,0);
+        rowBadges[i]=box(row,8,7,34,34,CYAN); lv_obj_set_style_radius(rowBadges[i],LV_RADIUS_CIRCLE,0);
         lv_obj_remove_flag(rowBadges[i],LV_OBJ_FLAG_CLICKABLE);
-        rowBadgeText[i]=label(rowBadges[i],0,0,32,"",0x061016,textFont);
+        rowBadgeText[i]=label(rowBadges[i],0,0,34,"",0xFFFFFF,textFont);
         lv_obj_set_style_text_align(rowBadgeText[i],LV_TEXT_ALIGN_CENTER,0); lv_obj_align(rowBadgeText[i],LV_ALIGN_CENTER,0,0);
-        rowTitles[i]=label(row,48,5,186,"",WHITE,textFont);
-        lv_label_set_long_mode(rowTitles[i],LV_LABEL_LONG_MODE_DOTS); lv_obj_set_height(rowTitles[i],24);
-        rowTimes[i]=label(row,236,8,44,"",MUTED,&lv_font_montserrat_12);
+        rowTitles[i]=label(row,51,1,190,"",WHITE,textFont);
+        lv_label_set_long_mode(rowTitles[i],LV_LABEL_LONG_MODE_DOTS); lv_obj_set_height(rowTitles[i],25);
+        rowTimes[i]=label(row,240,6,44,"",MUTED,&hud_font_num_14);
         lv_obj_set_style_text_align(rowTimes[i],LV_TEXT_ALIGN_RIGHT,0);
-        rowContents[i]=label(row,48,31,232,"",MUTED,&hud_font_vietnamese_14);
+        rowContents[i]=label(row,51,25,234,"",MUTED,&hud_font_vietnamese_14);
         lv_label_set_long_mode(rowContents[i],LV_LABEL_LONG_MODE_DOTS); lv_obj_set_height(rowContents[i],20);
         lv_obj_set_hidden(row,true);
     }
-    inboxDetail=box(pages[1],0,0,300,200,PANEL);
-    iconButton(inboxDetail,0,0,34,LV_SYMBOL_LEFT,backToList);
-    inboxApp=label(inboxDetail,42,1,211,"",CYAN);
-    lv_label_set_long_mode(inboxApp,LV_LABEL_LONG_MODE_DOTS); lv_obj_set_height(inboxApp,28);
-    detailDelete=iconButton(inboxDetail,262,0,34,LV_SYMBOL_TRASH,askDelete);
-    inboxTime=label(inboxDetail,10,33,280,"",MUTED);
-    messageArea(inboxDetail,87,113,inboxTitle,inboxBody);
-    lv_obj_set_style_text_font(inboxTitle,&hud_font_vietnamese_24,0);
+    buildInboxScroll();
+    inboxDetail=box(pages[1],0,0,300,200,BG);
+    lv_obj_set_style_radius(inboxDetail,0,0);
+    lv_obj_set_height(iconButton(inboxDetail,0,0,52,LV_SYMBOL_LEFT,backToList),40);
+    inboxTitle=label(inboxDetail,58,-2,184,"",WHITE);
+    lv_label_set_long_mode(inboxTitle,LV_LABEL_LONG_MODE_DOTS); lv_obj_set_height(inboxTitle,25);
+    inboxTime=label(inboxDetail,58,21,184,"",MUTED,&hud_font_vietnamese_14);   // "Zalo · 22/12 17:15"
+    lv_label_set_long_mode(inboxTime,LV_LABEL_LONG_MODE_DOTS); lv_obj_set_height(inboxTime,20);
+    detailDelete=iconButton(inboxDetail,248,0,52,LV_SYMBOL_TRASH,askDelete); lv_obj_set_height(detailDelete,40);
+    lv_obj_t* unused=nullptr;
+    lv_obj_set_style_text_align(inboxTitle,LV_TEXT_ALIGN_CENTER,0); lv_obj_set_style_text_align(inboxTime,LV_TEXT_ALIGN_CENTER,0);
+    messageArea(inboxDetail,45,155,unused,inboxBody); lv_obj_delete(unused);
+    lv_obj_set_style_text_color(inboxBody,lv_color_hex(WHITE),0);
     lv_obj_set_hidden(inboxDetail,true);
-    deleteDialog=box(pages[1],14,22,272,158,OVERLAY);
-    deletePrompt=label(deleteDialog,12,8,248,"",WHITE);
-    iconButton(deleteDialog,62,117,52,LV_SYMBOL_CLOSE,cancelDelete);
-    iconButton(deleteDialog,158,117,52,LV_SYMBOL_OK,confirmDelete);
+    deleteDialog=box(pages[1],0,0,300,200,BG);
+    lv_obj_set_style_radius(deleteDialog,0,0);      // covers the page, so nothing behind it can be hit
+    deletePrompt=label(deleteDialog,10,26,280,"",WHITE);
+    lv_obj_set_style_text_align(deletePrompt,LV_TEXT_ALIGN_CENTER,0);
+    auto keep=pillButton(deleteDialog,4,136,140,56,nullptr,"Hủy",BUTTON);
+    lv_obj_add_event_cb(keep,cancelDelete,LV_EVENT_CLICKED,nullptr);
+    auto remove=pillButton(deleteDialog,156,136,140,56,nullptr,"Xóa",0xD70015);
+    lv_obj_set_style_text_color(lv_obj_get_child(remove,0),lv_color_hex(0xFFFFFF),0);
+    lv_obj_add_event_cb(remove,confirmDelete,LV_EVENT_CLICKED,nullptr);
+    touchExact(remove);
+    touchModal(deleteDialog);
     lv_obj_set_hidden(deleteDialog,true);
 
-    mapSource = label(pages[2], 10, 3, 280, "MAPS", CYAN, &lv_font_montserrat_14);
+    mapSource = label(pages[2], 10, 3, 280, "Maps", CYAN, &hud_font_vietnamese_14);
     messageArea(pages[2], 26, 174, mapTitle, mapBody);
     lv_obj_set_style_text_font(mapTitle, &hud_font_vietnamese_24, 0);
     lv_obj_set_style_text_font(mapBody, &hud_font_vietnamese_24, 0);
@@ -699,14 +738,11 @@ void companionUiBegin() {
     buildAncsNavPanel();
     // Control dock (tap the map to show it, hides after 5 s): hand-control toggle,
     // search, back to the bike. Zoom/pan/rotate are done with the fingers.
-    mapControls=box(pages[2],6,130,308,66,0x15191F);
-    lv_obj_set_style_bg_opa(mapControls,235,0);
-    lv_obj_set_style_radius(mapControls,14,0);
-    lv_obj_set_style_border_width(mapControls,1,0);
-    lv_obj_set_style_border_color(mapControls,lv_color_hex(0x343C46),0);
+    mapControls=box(pages[2],6,160,308,76,0x000000);
+    lv_obj_set_style_radius(mapControls,28,0);
     auto smallPill=[](lv_obj_t* parent,int x,const char* icon,const char* text) {
-        auto b=pillButton(parent,x,4,96,40,icon,text,BUTTON);
-        lv_obj_set_style_radius(b,12,0);
+        auto b=pillButton(parent,x,4,96,48,icon,text,BUTTON);
+        lv_obj_set_style_radius(b,24,0);
         lv_obj_set_style_text_font(lv_obj_get_child(b,lv_obj_get_child_count(b)-1),&hud_font_vietnamese_14,0);
         return b;
     };
@@ -720,22 +756,22 @@ void companionUiBegin() {
     auto dockHome=smallPill(mapControls,206,LV_SYMBOL_GPS,"Về xe");
     lv_obj_add_event_cb(dockHome,onMapControl,LV_EVENT_CLICKED,reinterpret_cast<void*>(3));
     // Hand-control mode: one small chip to leave it (dock hidden so fingers reach the map).
-    mapDoneButton=pillButton(pages[2],6,162,90,34,LV_SYMBOL_CLOSE,"Xong",0x15191F);
-    lv_obj_set_style_border_width(mapDoneButton,1,0);
-    lv_obj_set_style_border_color(mapDoneButton,lv_color_hex(CYAN),0);
+    mapDoneButton=pillButton(pages[2],6,188,88,46,LV_SYMBOL_CLOSE,"Xong",0x000000);
+    for(int i=0;i<2;++i) lv_obj_set_style_text_color(lv_obj_get_child(mapDoneButton,i),lv_color_hex(0xFFFFFF),0);
     lv_obj_set_style_text_font(lv_obj_get_child(mapDoneButton,1),&hud_font_vietnamese_14,0);
     lv_obj_set_style_text_font(lv_obj_get_child(mapDoneButton,0),&lv_font_montserrat_14,0);
     lv_obj_add_event_cb(mapDoneButton,onMapControl,LV_EVENT_CLICKED,reinterpret_cast<void*>(5));
     lv_obj_set_hidden(mapDoneButton,true);
-    mapZoomOut=iconButton(pages[2],6,162,38,LV_SYMBOL_MINUS,onMapControl,reinterpret_cast<void*>(2));
-    mapZoomIn=iconButton(pages[2],50,162,38,LV_SYMBOL_PLUS,onMapControl,reinterpret_cast<void*>(1));
+    mapZoomOut=iconButton(pages[2],100,188,56,LV_SYMBOL_MINUS,onMapControl,reinterpret_cast<void*>(2));
+    mapZoomIn=iconButton(pages[2],162,188,56,LV_SYMBOL_PLUS,onMapControl,reinterpret_cast<void*>(1));
+    lv_obj_set_height(mapZoomOut,46); lv_obj_set_height(mapZoomIn,46);
     lv_obj_set_hidden(mapZoomIn,true);
     lv_obj_set_hidden(mapZoomOut,true);
-    mapStaleLabel=label(pages[2],6,105,184,"Đang cập nhật bản đồ…",WHITE,&hud_font_vietnamese_14);
-    lv_obj_set_style_bg_color(mapStaleLabel,lv_color_hex(0x15191F),0);
+    mapStaleLabel=label(pages[2],6,76,184,"Đang cập nhật bản đồ...",0xFFFFFF,&hud_font_vietnamese_14);
+    lv_obj_set_style_bg_color(mapStaleLabel,lv_color_hex(0x000000),0);
     lv_obj_set_style_bg_opa(mapStaleLabel,LV_OPA_90,0);
     lv_obj_set_hidden(mapStaleLabel,true);
-    auto hint=label(mapControls,0,46,308,"Giữ màn hình 3 giây để kết thúc chuyến",0x98A2AD,&hud_font_vietnamese_14);
+    auto hint=label(mapControls,0,54,308,"Giữ màn hình 3 giây để kết thúc chuyến",0x98A2AD,&hud_font_vietnamese_14);
     lv_obj_set_style_text_align(hint,LV_TEXT_ALIGN_CENTER,0);
     lv_obj_set_hidden(mapControls,true);
     mapSearchButton=HudDestinationUi::searchButton(pages[2],262,3,BUTTON,CYAN,openMapSearch);
@@ -743,46 +779,50 @@ void companionUiBegin() {
     lv_obj_set_hidden(mapMenuButton,true);
     mapPortraitHint=label(pages[2],8,156,204,"Thu phóng: + / -\nKéo: bật nút bốn mũi tên.",MUTED,&hud_font_vietnamese_14);
     lv_obj_set_hidden(mapPortraitHint,true);
-    mapHomeUi.create(pages[2],pageWidth,pageHeight,PANEL,BUTTON,CYAN,WHITE,MUTED,BG,
+    mapHomeUi.create(pages[2],pageWidth,pageHeight,BG,PANEL,CYAN,WHITE,MUTED,BG,
         textFont,&hud_font_vietnamese_14,onMapHomeMic,onMapHistoryChoose,onMapQuickPoi);
-    mapSearchUi.create(pages[2],pageWidth,pageHeight,PANEL,BUTTON,CYAN,WHITE,MUTED,BG,
+    mapSearchUi.create(pages[2],pageWidth,pageHeight,BG,PANEL,CYAN,WHITE,MUTED,BG,
         textFont,&hud_font_vietnamese_14,onMapSearchMic,onMapSearchChoose,onMapSearchStart,closeMapSearch);
     mapSearchPanel=mapSearchUi.panel; mapSearchStatus=mapSearchUi.status;
     mapSearchMic=mapSearchUi.mic; mapSearchStart=mapSearchUi.start; mapSearchCancel=mapSearchUi.cancel;
     lv_obj_set_hidden(mapSearchPanel,true);
     mapStopDialog=HudDestinationUi::stopConfirmation(pages[2],pageWidth,OVERLAY,BUTTON,WHITE,
         textFont,cancelMapStop,confirmMapStop);
+    touchModal(mapStopDialog); touchExact(lv_obj_get_child(mapStopDialog,2)); touchModal(mapSearchPanel);
     mapStopMessage=lv_obj_get_child(mapStopDialog,0); lv_obj_set_hidden(mapStopDialog,true);
 
     // Music: source + state on top, big title, volume row, three large transport buttons.
-    label(pages[3], 10, 9, 18, LV_SYMBOL_AUDIO, CYAN, &lv_font_montserrat_14);
-    musicPlayer = label(pages[3], 30, 6, 150, "Nhạc iPhone", MUTED, &hud_font_vietnamese_14);
-    lv_label_set_long_mode(musicPlayer, LV_LABEL_LONG_MODE_DOTS); lv_obj_set_height(musicPlayer, 20);
-    musicStatus = label(pages[3], 170, 6, 120, "", CYAN, &hud_font_vietnamese_14);
-    lv_obj_set_style_text_align(musicStatus, LV_TEXT_ALIGN_RIGHT, 0);
-    lv_label_set_long_mode(musicStatus, LV_LABEL_LONG_MODE_DOTS); lv_obj_set_height(musicStatus, 20);
-    musicTitle = label(pages[3], 10, 30, 280, "Mở nhạc trên iPhone", WHITE, &hud_font_vietnamese_24);
-    lv_label_set_long_mode(musicTitle, LV_LABEL_LONG_MODE_SCROLL_CIRCULAR);
-    musicArtist = label(pages[3], 10, 63, 280, "", MUTED);
-    lv_label_set_long_mode(musicArtist, LV_LABEL_LONG_MODE_SCROLL_CIRCULAR);
+    musicTitle = label(pages[3], 0, 0, 300, "Mở nhạc trên iPhone", WHITE, &hud_font_vietnamese_24);
+    musicArtist = label(pages[3], 0, 32, 300, "", CYAN);
+    musicPlayer = label(pages[3], 0, 56, 144, "Nhạc iPhone", MUTED, &hud_font_vietnamese_14);
+    musicStatus = label(pages[3], 156, 56, 144, "", MUTED, &hud_font_vietnamese_14);
+    for (auto text : {musicTitle, musicArtist}) {
+        lv_label_set_long_mode(text, LV_LABEL_LONG_MODE_SCROLL_CIRCULAR);
+        lv_obj_set_style_text_align(text, LV_TEXT_ALIGN_CENTER, 0);
+    }
+    for (auto text : {musicPlayer, musicStatus}) { lv_label_set_long_mode(text, LV_LABEL_LONG_MODE_DOTS); lv_obj_set_height(text, 20); }
+    lv_obj_set_style_text_align(musicPlayer, LV_TEXT_ALIGN_RIGHT, 0);
+    // Volume: one wide pill that fills up, with - and + at its ends.
     musicVolumeBar = lv_bar_create(pages[3]);
-    lv_obj_set_pos(musicVolumeBar, 62, 111); lv_obj_set_size(musicVolumeBar, 138, 8);
+    lv_obj_set_pos(musicVolumeBar, 0, 160); lv_obj_set_size(musicVolumeBar, 300, 40);
     lv_bar_set_range(musicVolumeBar, 0, 100);
-    lv_obj_set_style_bg_color(musicVolumeBar, lv_color_hex(BUTTON), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(musicVolumeBar, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_bg_color(musicVolumeBar, lv_color_hex(CYAN), LV_PART_INDICATOR);
-    musicVolume = label(pages[3], 202, 105, 44, "--%", WHITE, &lv_font_montserrat_14);
+    for (auto part : {LV_PART_MAIN, LV_PART_INDICATOR}) {
+        lv_obj_set_style_bg_opa(musicVolumeBar, LV_OPA_COVER, part);
+        lv_obj_set_style_radius(musicVolumeBar, 20, part);
+    }
+    musicVolume = label(pages[3], 100, 168, 100, "--%", WHITE);
     lv_obj_set_style_text_align(musicVolume, LV_TEXT_ALIGN_CENTER, 0);
     const char* controls[] = {LV_SYMBOL_MINUS, LV_SYMBOL_PREV, LV_SYMBOL_PLAY, LV_SYMBOL_NEXT, LV_SYMBOL_PLUS};
-    const int bx[] = {10, 10, 100, 210, 248}, by[] = {98, 142, 142, 142, 98};
-    const int bw[] = {44, 80, 100, 80, 44}, bh[] = {34, 52, 52, 52, 34};
+    const int bx[] = {0, 24, 112, 212, 212}, by[] = {160, 84, 79, 84, 160};
+    const int bw[] = {88, 64, 76, 64, 88}, bh[] = {40, 64, 76, 64, 40};
     for (int i = 0; i < MUSIC_BUTTON_COUNT; ++i) {
         musicButtons[i] = lv_button_create(pages[3]);
         lv_obj_set_pos(musicButtons[i], bx[i], by[i]);
         lv_obj_set_size(musicButtons[i], bw[i], bh[i]);
         lv_obj_set_style_radius(musicButtons[i], bh[i] / 2, 0);
-        lv_obj_set_style_shadow_width(musicButtons[i], 0, 0);
-        lv_obj_set_style_bg_color(musicButtons[i], lv_color_hex(i == 2 ? CYAN : BUTTON), 0);
+        flatButton(musicButtons[i]);
+        lv_obj_set_style_bg_color(musicButtons[i], lv_color_hex(i == 2 ? CYAN : PANEL), 0);
+        if (i == 0 || i == 4) lv_obj_set_style_bg_opa(musicButtons[i], LV_OPA_TRANSP, 0);
         lv_obj_set_style_pad_all(musicButtons[i], 0, 0);
         auto icon = label(musicButtons[i], 0, 0, 40, controls[i], i == 2 ? BG : WHITE,
                           i == 0 || i == 4 ? &lv_font_montserrat_18 : &lv_font_montserrat_24);
@@ -794,26 +834,28 @@ void companionUiBegin() {
     }
     resetMusic();
 
-    aiStatus=label(pages[4],8,2,284,"Kết nối HUD Connect để hỏi AI",CYAN,&hud_font_vietnamese_14);
+    aiStatus=label(pages[4],6,4,284,"Kết nối HUD Connect để hỏi AI",CYAN,&hud_font_vietnamese_14);
     lv_label_set_long_mode(aiStatus,LV_LABEL_LONG_MODE_DOTS); lv_obj_set_height(aiStatus,22);
-    lv_obj_set_width(aiStatus,253);
-    aiCloseButton=iconButton(pages[4],267,0,30,LV_SYMBOL_DOWN,closeAi);
-    lv_obj_set_height(aiCloseButton,24);
+    lv_obj_set_width(aiStatus,232);
+    aiCloseButton=iconButton(pages[4],244,0,56,LV_SYMBOL_DOWN,closeAi);
+    lv_obj_set_height(aiCloseButton,28); lv_obj_set_hidden(aiCloseButton,true);   // the back arrow does this
     aiTurns=static_cast<AiTurn*>(heap_caps_calloc(AI_TURNS,sizeof(AiTurn),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
-    aiChatList=box(pages[4],2,28,296,149,PANEL);
+    aiChatList=box(pages[4],2,32,296,168,BG);
+    lv_obj_set_style_radius(aiChatList,0,0);
+    lv_obj_set_event_bubble(aiChatList,false); // a scroll state on the parents redraws the whole screen
     lv_obj_set_scrollable(aiChatList,true); lv_obj_set_scroll_dir(aiChatList,LV_DIR_VER);
-    lv_obj_set_flex_flow(aiChatList,LV_FLEX_FLOW_COLUMN); lv_obj_set_style_pad_row(aiChatList,9,0);
-    aiEmpty=label(aiChatList,0,0,284,"Bạn muốn hỏi gì?\n\nGiữ trên màn hình để nói.\nThả tay để gửi.",MUTED);
+    lv_obj_set_flex_flow(aiChatList,LV_FLEX_FLOW_COLUMN); lv_obj_set_style_pad_row(aiChatList,6,0);
+    aiEmpty=label(aiChatList,4,0,284,"Bạn muốn hỏi gì?\n\nGiữ trên màn hình để nói.\nThả để gửi, kéo xuống để hủy.",MUTED);
     for(int i=0;i<AI_TURNS*2;++i) {
         const bool assistant=i%2;
-        aiRows[i]=box(aiChatList,0,0,288,70,PANEL);
-        aiBubbles[i]=box(aiRows[i],assistant ? 0 : 24,0,assistant ? 276 : 264,70,assistant ? BG : BUTTON);
-        label(aiBubbles[i],10,5,240,assistant ? "AI" : "Bạn",CYAN,&hud_font_vietnamese_14);
-        aiBodies[i]=label(aiBubbles[i],10,28,assistant ? 256 : 244,"",WHITE);
+        aiRows[i]=box(aiChatList,0,0,292,70,BG);
+        aiBubbles[i]=box(aiRows[i],assistant ? 0 : 24,0,assistant ? 292 : 268,70,assistant ? PANEL : CYAN);
+        lv_obj_set_style_radius(aiBubbles[i],18,0);
+        aiBodies[i]=label(aiBubbles[i],assistant ? 9 : 12,5,assistant ? AI_ANSWER_W : 246,"",assistant ? WHITE : BG);
+        lv_obj_set_style_text_line_space(aiBodies[i],-2,0);
         lv_obj_set_hidden(aiRows[i],true);
     }
-    aiHint=label(pages[4],8,180,286,"Giữ để nói - kéo xuống để hủy",MUTED,&hud_font_vietnamese_14);
-    aiListening=box(pages[4],0,26,300,174,OVERLAY);
+    aiListening=box(pages[4],0,30,300,170,BG);
     aiPulse=box(aiListening,90,8,120,120,CYAN);
     lv_obj_set_style_radius(aiPulse,LV_RADIUS_CIRCLE,0); lv_obj_set_style_bg_opa(aiPulse,LV_OPA_20,0);
     lv_obj_set_style_border_width(aiPulse,2,0); lv_obj_set_style_border_color(aiPulse,lv_color_hex(CYAN),0);
@@ -821,7 +863,7 @@ void companionUiBegin() {
     lv_obj_set_style_radius(aiListenCircle,LV_RADIUS_CIRCLE,0);
     aiListenText=label(aiListenCircle,0,18,88,"Chuẩn\nbị...",BG);
     lv_obj_set_style_text_align(aiListenText,LV_TEXT_ALIGN_CENTER,0);
-    aiListeningHint=label(aiListening,8,130,284,"Thả để gửi\nKéo xuống để hủy",WHITE,&hud_font_vietnamese_14);
+    aiListeningHint=label(aiListening,4,136,292,"Thả để gửi · kéo xuống để hủy",WHITE);
     lv_obj_set_style_text_align(aiListeningHint,LV_TEXT_ALIGN_CENTER,0);
     lv_obj_set_hidden(aiListening,true);
 
@@ -829,24 +871,23 @@ void companionUiBegin() {
     // scrollable wrapped message body so incoming text is readable at a glance.
     noticePopup = lv_obj_create(lv_layer_top());
     lv_obj_remove_style_all(noticePopup);
-    lv_obj_set_size(noticePopup, 304, 184);
-    lv_obj_center(noticePopup);
-    lv_obj_set_style_bg_color(noticePopup, lv_color_hex(0x141920), 0);
+    lv_obj_set_pos(noticePopup, 4, 4);
+    lv_obj_set_size(noticePopup, 312, 232);
+    lv_obj_set_style_bg_color(noticePopup, lv_color_hex(0x202022), 0);
     lv_obj_set_style_bg_opa(noticePopup, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(noticePopup, 2, 0);
-    lv_obj_set_style_border_color(noticePopup, lv_color_hex(0x3FA2F5), 0);
-    lv_obj_set_style_radius(noticePopup, 18, 0);
-    lv_obj_set_style_pad_all(noticePopup, 0, 0);
+    lv_obj_set_style_radius(noticePopup, 26, 0);
+    lv_obj_set_style_pad_all(noticePopup, 2, 0);
     lv_obj_set_scrollable(noticePopup, false);
     lv_obj_add_flag(noticePopup, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_event_bubble(noticePopup, false);
     lv_obj_set_gesture_bubble(noticePopup, false);
+    lv_obj_add_event_cb(noticePopup, onPopupPressed, LV_EVENT_PRESSED, nullptr);
     lv_obj_add_event_cb(noticePopup, onPopup, LV_EVENT_CLICKED, nullptr);
 
     popupBadge = lv_obj_create(noticePopup);
     lv_obj_remove_style_all(popupBadge);
-    lv_obj_set_pos(popupBadge, 12, 10);
-    lv_obj_set_size(popupBadge, 36, 36);
+    lv_obj_set_pos(popupBadge, 8, 6);
+    lv_obj_set_size(popupBadge, 34, 34);
     lv_obj_set_style_radius(popupBadge, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_bg_opa(popupBadge, LV_OPA_COVER, 0);
     lv_obj_set_style_bg_color(popupBadge, lv_color_hex(0x3FA2F5), 0);
@@ -857,14 +898,14 @@ void companionUiBegin() {
     lv_label_set_text(popupApp, "");
     lv_obj_center(popupApp);
 
-    popupSender = label(noticePopup, 56, 8, 202, "", 0xFFFFFF, &hud_font_vietnamese);
+    popupSender = label(noticePopup, 50, 1, 206, "", 0xFFFFFF, &hud_font_vietnamese);
     lv_label_set_long_mode(popupSender, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_set_height(popupSender, 24);
-    popupAppName = label(noticePopup, 56, 32, 202, "", 0x9CA3AF, &hud_font_vietnamese_14);
+    popupAppName = label(noticePopup, 50, 23, 206, "", 0x9CA3AF, &hud_font_vietnamese_14);
     lv_label_set_long_mode(popupAppName, LV_LABEL_LONG_MODE_DOTS);
-    lv_obj_set_height(popupAppName, 18);
+    lv_obj_set_height(popupAppName, 20);
 
-    popupCloseButton = box(noticePopup, 262, 10, 32, 32, 0x262E3A);
+    popupCloseButton = box(noticePopup, 262, 2, 42, 42, 0x3A3A3E);
     lv_obj_set_style_radius(popupCloseButton, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_event_bubble(popupCloseButton, false);
     lv_obj_set_gesture_bubble(popupCloseButton, false);
@@ -873,14 +914,10 @@ void companionUiBegin() {
     lv_obj_set_style_text_align(closeIcon, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_center(closeIcon);
 
-    auto popupDivider = box(noticePopup, 12, 54, 280, 1, 0x2B3442);
-    lv_obj_set_style_radius(popupDivider, 0, 0);
-    lv_obj_remove_flag(popupDivider, LV_OBJ_FLAG_CLICKABLE);
-
     popupBody = lv_obj_create(noticePopup);
     lv_obj_remove_style_all(popupBody);
-    lv_obj_set_pos(popupBody, 12, 60);
-    lv_obj_set_size(popupBody, 280, 114);
+    lv_obj_set_pos(popupBody, 8, 46);
+    lv_obj_set_size(popupBody, 292, 178);
     lv_obj_set_style_bg_opa(popupBody, LV_OPA_TRANSP, 0);
     lv_obj_set_scroll_dir(popupBody, LV_DIR_VER);
     lv_obj_set_scrollbar_mode(popupBody, LV_SCROLLBAR_MODE_AUTO);
@@ -890,41 +927,40 @@ void companionUiBegin() {
 
     popupText = lv_label_create(popupBody);
     lv_obj_set_pos(popupText, 0, 0);
-    lv_obj_set_width(popupText, 276);
+    lv_obj_set_width(popupText, 288);
     lv_obj_set_height(popupText, LV_SIZE_CONTENT);
     lv_obj_set_style_text_font(popupText, &hud_font_vietnamese, 0);
     lv_obj_set_style_text_color(popupText, lv_color_hex(0xFFFFFF), 0);
     lv_label_set_long_mode(popupText, LV_LABEL_LONG_MODE_WRAP);
     lv_label_set_text(popupText, "");
     hidePopup();
-    callBanner = box(lv_layer_top(), 10, 6, 300, 52, 0x14532D);
-    lv_obj_set_style_radius(callBanner, 14, 0);
-    lv_obj_set_style_border_width(callBanner, 2, 0);
-    lv_obj_set_style_border_color(callBanner, lv_color_hex(0x30D158), 0);
+    callBanner = box(lv_layer_top(), 3, 3, 314, 58, 0x202022);
+    lv_obj_set_style_radius(callBanner, 27, 0);
     lv_obj_add_flag(callBanner, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_event_bubble(callBanner, false);
     lv_obj_add_event_cb(callBanner, onCallBanner, LV_EVENT_CLICKED, nullptr);
-    auto callIconBg = box(callBanner, 10, 8, 36, 36, 0x30D158);
+    auto callIconBg = box(callBanner, 9, 9, 40, 40, 0x30D159);
     lv_obj_set_style_radius(callIconBg, LV_RADIUS_CIRCLE, 0);
     lv_obj_remove_flag(callIconBg, LV_OBJ_FLAG_CLICKABLE);
-    auto callIcon = label(callIconBg, 0, 0, 36, LV_SYMBOL_CALL, 0x04170C, &lv_font_montserrat_18);
+    auto callIcon = label(callIconBg, 0, 0, 40, LV_SYMBOL_CALL, 0x04170C, &lv_font_montserrat_18);
     lv_obj_set_style_text_align(callIcon, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_center(callIcon);
-    callTitle = label(callBanner, 56, 5, 234, "Cuộc gọi đến", 0xFFFFFF, &hud_font_vietnamese);
+    callTitle = label(callBanner, 56, 2, 234, "Cuộc gọi đến", 0xFFFFFF, &hud_font_vietnamese);
     lv_label_set_long_mode(callTitle, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_set_height(callTitle, 24);
-    callSub = label(callBanner, 56, 29, 234, "Cuộc gọi đến", 0x86EFAC, &hud_font_vietnamese_14);
+    callSub = label(callBanner, 56, 25, 234, "Cuộc gọi đến", 0x86EFAC, &hud_font_vietnamese_14);
     lv_label_set_long_mode(callSub, LV_LABEL_LONG_MODE_DOTS);
-    lv_obj_set_height(callSub, 18);
+    lv_obj_set_height(callSub, 20);
     lv_obj_set_hidden(callBanner, true);
-    pairingPanel = box(lv_layer_top(), 12, 38, 296, 154, 0x173347);
-    lv_obj_set_style_border_width(pairingPanel, 2, 0);
-    lv_obj_set_style_border_color(pairingPanel, lv_color_hex(CYAN), 0);
+    pairingPanel = box(lv_layer_top(), 10, 36, 300, 158, OVERLAY);
+    lv_obj_set_style_radius(pairingPanel, 26, 0); lv_obj_set_style_pad_all(pairingPanel, 4, 0);
     label(pairingPanel, 12, 5, 270, "Nhập mã này trên iPhone", CYAN);
-    pairingCode = label(pairingPanel, 0, 40, 292, "000000", WHITE, &lv_font_montserrat_34);
+    pairingCode = label(pairingPanel, 0, 40, 292, "000000", WHITE, &hud_font_num_52);
     lv_obj_set_style_text_align(pairingCode, LV_TEXT_ALIGN_CENTER, 0);
     label(pairingPanel, 12, 91, 270, "Sau đó cho phép chia sẻ thông báo hệ thống.", MUTED);
     lv_obj_set_hidden(pairingPanel, true);
+    buildApps();
+    transitionSetBar(32, showTopBar);
     buildQuickSettings();
     buildPinPanel();
     buildInfoPanel();
@@ -1151,6 +1187,8 @@ void companionUiHandle(const PhoneEvent& event) {
 void companionUiTick() {
     const uint32_t now = millis();
     updateBatteryLabel();
+    pageSwipeTick();
+    appsTick(now);
     applyPendingQuickSettings();
     static uint32_t qsRevision=0;
     if(qsPanel && !lv_obj_is_hidden(qsPanel) && qsRevision!=hudSettingsRevision()) { qsRevision=hudSettingsRevision(); refreshQuickSettings(); }
@@ -1191,7 +1229,7 @@ void companionUiTick() {
         for (size_t i = 0; i < count; ++i) if (notices[i].uid == popupUid) popupStillAllowed = true;
         if (!popupStillAllowed) hidePopup();
     }
-    const int decodeState=mapDecodeState.load(std::memory_order_acquire);
+    const int decodeState=cameraDecoding() ? MAP_DECODING : mapDecodeState.load(std::memory_order_acquire);
     if (decodeState==MAP_DONE && !mapDragging && !mapPinch.active && !mapPinch.ended) {
         mapDecodeState.store(MAP_IDLE,std::memory_order_relaxed);
         if (navStreamHasClearPending()) {
@@ -1252,7 +1290,7 @@ void companionUiTick() {
         mapDecodeState.store(MAP_IDLE,std::memory_order_relaxed);
     }
     // Take a new JPEG only while the worker is idle: it still reads the old one.
-    if (mapDecodeState.load(std::memory_order_acquire)==MAP_IDLE) {
+    if (!cameraDecoding() && mapDecodeState.load(std::memory_order_acquire)==MAP_IDLE) {
         const uint8_t* jpeg = nullptr;
         size_t jpegSize = 0;
         if (navStreamTake(jpeg, jpegSize, mapDecodeFrame, mapDecodeMotion) && !jpeg) { mapTripActive=false; clearMaps(true); }
@@ -1290,6 +1328,7 @@ void companionUiTick() {
     }
     updateInfoPanel(now);
     updateWallFace(now);
+    inboxScrollTick(now);
     static uint32_t lastSpeedSecond=UINT32_MAX;
     if(lastSpeedSecond!=now/1000) {
         lastSpeedSecond=now/1000;
@@ -1302,6 +1341,8 @@ void companionUiTick() {
         }
         if(changed) { feedback("Chưa xác nhận xóa"); refreshInbox(); }
     }
+    // Keep the popup while a finger is on it: it is being read or scrolled.
+    if (popupUntil && popupUntil - now < 4000 && lv_obj_has_state(noticePopup, LV_STATE_PRESSED)) popupUntil = now + 4000;
     if (popupUntil && static_cast<int32_t>(now - popupUntil) >= 0) hidePopup();
     if (callBannerUntil && static_cast<int32_t>(now - callBannerUntil) >= 0) hideCallBanner();
     if (const uint8_t alertTone = navStreamTakeAlertTone()) aiVoicePlayTone(alertTone);
@@ -1321,17 +1362,8 @@ void companionUiTick() {
     const time_t local = utc + utcOffset;
     tm date{};
     gmtime_r(&local, &date);
-    // Hands move every second, so only touch them while the dial is on screen.
-    if (currentPage == 0 && !lv_obj_is_hidden(analog)) {
-        const float angles[] = {(date.tm_hour % 12 + date.tm_min / 60.0f) * 3.14159265f / 6,
-            (date.tm_min + date.tm_sec / 60.0f) * 3.14159265f / 30, date.tm_sec * 3.14159265f / 30};
-        const int lengths[] = {35, 52, 58};
-        for (int i = 0; i < 3; ++i) {
-            handPoints[i][0] = {72, 72};
-            handPoints[i][1] = {72 + int(lengths[i] * sinf(angles[i])), 72 - int(lengths[i] * cosf(angles[i]))};
-            lv_line_set_points(hands[i], handPoints[i], 2);
-        }
-    }
+    static bool facesShown = false;
+    if (!facesShown) { facesShown = true; applySettings(); renderedSecond = utc; }     // first valid time
     // Labels change once a minute; writing them every second forced needless redraws.
     char hm[8], text[96];
     snprintf(hm, sizeof(hm), "%02d:%02d", date.tm_hour, date.tm_min);
@@ -1344,10 +1376,8 @@ void companionUiTick() {
     setIfChanged(rideDate, text);
     snprintf(text, sizeof(text), "%s, %d tháng %d", days[date.tm_wday], date.tm_mday, date.tm_mon + 1);
     setIfChanged(wallDate, text);
-    static const char* const upperDays[] = {"CHỦ NHẬT", "THỨ HAI", "THỨ BA", "THỨ TƯ", "THỨ NĂM", "THỨ SÁU", "THỨ BẢY"};
-    setIfChanged(igDay, upperDays[date.tm_wday]);
-    snprintf(text, sizeof(text), "%d/%d", date.tm_mday, date.tm_mon + 1);
-    setIfChanged(igDate, text);
+    snprintf(text, sizeof(text), "%s %d/%d", days[date.tm_wday], date.tm_mday, date.tm_mon + 1);
+    setIfChanged(igDay, text);
     static int lunarDateKey=-1;
     const time_t vietnamTime=utc+7*3600; tm vietnamDate{}; gmtime_r(&vietnamTime,&vietnamDate);
     const int dayKey=(vietnamDate.tm_year+1900)*10000+(vietnamDate.tm_mon+1)*100+vietnamDate.tm_mday;
@@ -1356,38 +1386,21 @@ void companionUiTick() {
         const auto value=lunar::vietnamese(vietnamDate.tm_mday,vietnamDate.tm_mon+1,vietnamDate.tm_year+1900);
         if(value.day) snprintf(lunarText,sizeof(lunarText),"Âm %02d/%02d%s",value.day,value.month,value.leap ? " nhuận" : "");
         if(value.day) lv_label_set_text_fmt(wallPillValues[1],"%d/%d%s",value.day,value.month,value.leap ? " N" : "");
-        if(value.day) { lv_label_set_text_fmt(igRingValues[2],"%d/%d",value.day,value.month); lv_arc_set_value(igRings[2],value.day*100/30); }
+        if(value.day) setLunarRing(value.day,value.month,value.leap);
         else strlcpy(lunarText,"Âm --/--",sizeof(lunarText));
     }
-    // Bottom line of the classic faces: lunar date, weather and today's distance. Parts
-    // without data are left out instead of showing "--".
-    char km[16], brief[24], line[96];
-    bool rainy=false, stale=false;
-    strlcpy(line,lunarText,sizeof(line));
-    if(weatherBrief(brief,sizeof(brief),rainy,stale)) { strlcat(line," · ",sizeof(line)); strlcat(line,brief,sizeof(line)); }
-    if(todayText(km,sizeof(km))) { strlcat(line," · Hôm nay ",sizeof(line)); strlcat(line,km,sizeof(line)); }
-    // The full line is wider than the 18 px font allows when it has rain text; drop to 14 px then.
-    lv_point_t lineSize{}; lv_text_get_size(&lineSize,line,textFont,0,0,1000,LV_TEXT_FLAG_NONE);
-    const lv_font_t* lineFont=lineSize.x<=pageWidth-8 ? textFont : &hud_font_vietnamese_14;
-    if(lv_obj_get_style_text_font(lunarLabel,LV_PART_MAIN)!=lineFont) lv_obj_set_style_text_font(lunarLabel,lineFont,0);
-    setIfChanged(lunarLabel,line);
-    // Over a photo the muted grey is unreadable: white text on a dark translucent strip.
-    const bool strip=photoShown();
-    textColorIfChanged(lunarLabel,strip ? 0xFFFFFF : MUTED);
-    const lv_opa_t stripOpa=strip ? 120 : LV_OPA_TRANSP;
-    if(lv_obj_get_style_bg_opa(lunarLabel,LV_PART_MAIN)!=stripOpa) {
-        lv_obj_set_style_bg_color(lunarLabel,lv_color_black(),0);
-        lv_obj_set_style_radius(lunarLabel,8,0);
-        lv_obj_set_style_bg_opa(lunarLabel,stripOpa,0);
-    }
+    // The dial redraws only what its hands touch, once a second while it is on screen.
+    if (currentPage == 0) updateDials(date, lunarText);
+    lv_obj_set_hidden(dateLabel, true);
 }
 
 void companionUiBluetoothFailed() {
     status(0xFF5A79);
     lv_label_set_text(dateLabel, "Không khởi tạo được Bluetooth");
+    lv_obj_set_hidden(dateLabel, false); lv_obj_move_foreground(dateLabel);
 }
 
-bool companionUiNavigationActive() { return (mapLive && currentPage == 2) || (ancsNavActive && currentPage == 2) || (rideTrip && currentPage == 0); }
+bool companionUiNavigationActive() { return (mapLive && currentPage == 2) || (ancsNavActive && currentPage == 2) || (rideTrip && currentPage == 0) || alarmRinging() || (currentPage == APP_PAGE && cameraShown()); }
 uint8_t companionUiBrightness() { return autoBrightnessLevel(); }
 
 bool companionUiConsumeWakeRequest() { const bool r=wakeRequested; wakeRequested=false; return r; }
@@ -1412,7 +1425,10 @@ void companionUiPrintStatus() {
                   int(dateSize.x), int(dateSize.y), musicVolumePercent);
     Serial.printf("Maps UI: notification=%u; text=24px; source=ANCS\n", hasNavigationNotice);
     Serial.printf("HUD layout: content=300x200; tabs=0; page=%d; swipes=%u\n", currentPage, swipeCount);
+    Serial.printf("Panels: panels=%u%u\n", qsPanel && lv_obj_is_visible(qsPanel), infoPanel && lv_obj_is_visible(infoPanel));
     Serial.printf("AI chat: turns=%u; holding=%u; drawer=%u\n",unsigned(aiTurnCount),aiHolding,currentPage==AI_PAGE);
+    Serial.printf("Apps: open=%d; alarms=%d; ringing=%u; fuel_km=%d; oil_km=%d; camera_frames=%u\n",appsOpenId(),alarmCount(),
+        alarmRinging(),vehicleLeft(0),vehicleLeft(1),unsigned(cameraFrames()));
     Serial.printf("HUD colors: background=%06X; text=%06X; accent=%06X\n", BG, WHITE, CYAN);
     Serial.printf("HUD notices: count=%u; detail=%u; hidden=%u; GPS_speed_tenths=%d\n",unsigned(count),detailOpen,unsigned(hiddenCount),navStreamSpeedTenths());
     const bool smallFontOk=fontRendersGlyph('A',&hud_font_vietnamese_14) &&

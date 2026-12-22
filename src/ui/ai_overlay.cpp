@@ -1,7 +1,10 @@
 #include "../companion_ui_internal.h"
+#include "transition.h"
 
 namespace hud_ui {
-void closeAi(lv_event_t*) { showPage(aiReturnPage); }
+void closeAi(lv_event_t*) { pendingAiGesture=hudvoice::Gesture::Close; }
+
+static void applyAiPage(int page) { showPage(page); updateWallFace(millis()); }
 
 void executeAiTool(const AiToolRequest& request) {
     static char output[3072]; output[0]=0;
@@ -52,16 +55,31 @@ void executeAiTool(const AiToolRequest& request) {
     aiVoiceReplyTool(request,ok,output);
 }
 
+// Large text when the whole answer fits on the screen that way. Decided from the full text
+// so the size does not change while the answer is being typed out.
+static void pickAnswerFont(size_t index) {
+    lv_point_t size{};
+    lv_text_get_size(&size,aiTurns[index].answer,textFont,0,-2,AI_ANSWER_W,LV_TEXT_FLAG_NONE);
+    const lv_font_t* font=size.y+10<=AI_LIST_H ? textFont : &hud_font_vietnamese_14;
+    if(lv_obj_get_style_text_font(aiBodies[index*2+1],LV_PART_MAIN)!=font) lv_obj_set_style_text_font(aiBodies[index*2+1],font,0);
+}
+// Shows the answer from its first line; an answer that fits is simply the last thing on screen.
+void showAnswerStart() {
+    lv_obj_update_layout(aiChatList);
+    lv_obj_scroll_to_y(aiChatList,lv_obj_get_y(aiRows[aiTurnCount*2-1])+lv_obj_get_scroll_y(aiChatList),LV_ANIM_OFF);
+}
+
 void renderAiMessage(size_t index,bool assistant,bool waiting) {
     auto& turn=aiTurns[index];
     const int row=index*2+(assistant ? 1 : 0);
     char* text=assistant ? turn.answer : turn.question;
     const size_t shown=assistant ? turn.shownAnswerBytes : strlen(text);
+    if(assistant) pickAnswerFont(index);
     const char saved=text[shown]; text[shown]=0;
     lv_label_set_text(aiBodies[row],text[0] ? text : (waiting ? (aiRecordingNow ? "Đang nghe..." : "Đang trả lời...") : "Không có câu trả lời"));
     text[shown]=saved;
     lv_obj_update_layout(aiBodies[row]);
-    const int height=lv_obj_get_height(aiBodies[row])+38;
+    const int height=lv_obj_get_height(aiBodies[row])+10;
     lv_obj_set_height(aiBubbles[row],height); lv_obj_set_height(aiRows[row],height);
 }
 
@@ -90,8 +108,7 @@ void refreshAiChat(const AiVoiceView& view) {
         if(index>=aiTurnCount) continue;
         renderAiMessage(index,assistant,view.busy && index==aiTurnCount-1);
     }
-    lv_obj_update_layout(aiChatList);
-    if(follow) lv_obj_scroll_to_y(aiChatList,LV_COORD_MAX,LV_ANIM_OFF);
+    if(follow) showAnswerStart();
 }
 
 void updateAiTyping(uint32_t now,const AiVoiceView& view) {
@@ -105,8 +122,7 @@ void updateAiTyping(uint32_t now,const AiVoiceView& view) {
             hudvoice::revealUtf8(turn.answer,length,turn.shownAnswerBytes,steps) : length;
         aiTypingAt=now;
         renderAiMessage(aiTurnCount-1,true,false);
-        lv_obj_update_layout(aiChatList);
-        if(follow) lv_obj_scroll_to_y(aiChatList,LV_COORD_MAX,LV_ANIM_OFF);
+        if(follow) showAnswerStart();
     }
     const bool typing=turn.shownAnswerBytes<length;
     if(typing!=aiTypingStatus) {
@@ -120,8 +136,8 @@ void updateAiTyping(uint32_t now,const AiVoiceView& view) {
 void applyPendingAiGesture() {
     const auto action=pendingAiGesture;
     pendingAiGesture=hudvoice::Gesture::None;
-    if(action==hudvoice::Gesture::Open) { mapDragging=false; aiReturnPage=currentPage; showPage(AI_PAGE); }
-    else if(action==hudvoice::Gesture::Close) showPage(aiReturnPage);
+    if(action==hudvoice::Gesture::Open) { mapDragging=false; appsEdgeSwipe(); }
+    else if(action==hudvoice::Gesture::Close) { if(appFromMenu()) appBack(); else transitionStart(Motion::PreviousPage,applyAiPage,aiReturnPage); }
     else if(action==hudvoice::Gesture::Begin) {
         aiHolding=aiVoiceStart();
         lv_obj_set_hidden(aiListening,!aiHolding);

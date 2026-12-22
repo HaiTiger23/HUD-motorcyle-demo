@@ -116,7 +116,7 @@ void refreshInbox() {
         const auto& entry=notices[i];
         const char* app=appName(entry.app);
         // Badge: first letter of the app name on a colour derived from the app id.
-        static const uint32_t badgeColors[]={0x3FA2F5,0xB78CFF,0x45D483,0xF5B83D,0xFF7A90,0x41DAF5};
+        static const uint32_t badgeColors[]={0x0A6CFF,0x9A3FD6,0x1E9E4A,0xC96A00,0xE0245E,0x0E8FA8};
         uint32_t hash=5381; for(const char* p=entry.app;*p;++p) hash=hash*33+uint8_t(*p);
         lv_obj_set_style_bg_color(rowBadges[i],lv_color_hex(badgeColors[hash%6]),0);
         char initial[5]={}; size_t n=1; if(uint8_t(app[0])>=0xC0) { n=2; while(n<4 && (uint8_t(app[n])&0xC0)==0x80) ++n; }
@@ -127,14 +127,20 @@ void refreshInbox() {
         char preview[200]; snprintf(preview,sizeof(preview),"%s · %s",app,entry.message[0] ? entry.message : "Không có nội dung xem trước");
         setInboxPreview(rowContents[i],preview);
     }
+    inboxRowsChanged();
     if (detailOpen) {
         const auto& entry=notices[selected];
-        lv_label_set_text(inboxApp,appName(entry.app));
-        setFontSafeText(inboxTitle,entry.title,false);
-        setFontSafeText(inboxBody,entry.message[0] ? entry.message : "iPhone không chia sẻ nội dung xem trước.",false);
-        char arrived[32], source[32]; receivedTime(entry,arrived,sizeof(arrived),true);
-        if (sourceTime(entry,source,sizeof(source),true)) lv_label_set_text_fmt(inboxTime,"iPhone: %s\nNhận: %s",source,arrived);
-        else lv_label_set_text_fmt(inboxTime,"Nhận: %s",arrived);
+        const char* app=appName(entry.app);
+        const char* title=entry.title[0] ? entry.title : app;
+        setFontSafeText(inboxTitle,title,true);
+        char when[32]; if(!sourceTime(entry,when,sizeof(when),true)) receivedTime(entry,when,sizeof(when),true);
+        lv_label_set_text_fmt(inboxTime,"%s · %s",app,when);
+        // A headline too long for the title row is repeated in full above the message.
+        lv_point_t size{}; lv_text_get_size(&size,lv_label_get_text(inboxTitle),textFont,0,0,LV_COORD_MAX,LV_TEXT_FLAG_NONE);
+        const char* message=entry.message[0] ? entry.message : "iPhone không chia sẻ nội dung xem trước.";
+        static char body[sizeof(entry.title)+sizeof(entry.message)+64];
+        if(size.x>184) snprintf(body,sizeof(body),"%s\n%s",title,message); else strlcpy(body,message,sizeof(body));
+        fitText(inboxBody,body,272,143);
         if (entry.deleting) lv_obj_add_state(detailDelete,LV_STATE_DISABLED);
         else lv_obj_remove_state(detailDelete,LV_STATE_DISABLED);
     }
@@ -179,7 +185,7 @@ void openNotice(lv_event_t* event) {
     const size_t index=reinterpret_cast<uintptr_t>(lv_event_get_user_data(event));
     if (index>=count) return;
     detailUid=notices[index].uid; detailOpen=true;
-    lv_obj_scroll_to_y(lv_obj_get_parent(inboxTitle),0,LV_ANIM_OFF);
+    lv_obj_scroll_to_y(lv_obj_get_parent(inboxBody),0,LV_ANIM_OFF);
     refreshInbox();
 }
 
@@ -212,9 +218,11 @@ void requestDelete(size_t index) {
     } else { removeLocal(index); feedback("Đã ẩn trên HUD"); }
 }
 
+static uint32_t deleteAskedAt = 0;
 void confirmDelete(lv_event_t*) {
     lv_obj_set_hidden(deleteDialog,true);
-    if (deletingAll) { for(size_t i=count;i>0;--i) requestDelete(i-1); }
+    // Only what was in the list when the question was asked.
+    if (deletingAll) { for(size_t i=count;i>0;--i) if(int32_t(notices[i-1].receivedMillis-deleteAskedAt)<=0) requestDelete(i-1); }
     else for(size_t i=0;i<count;++i) if(notices[i].uid==deleteUid) { requestDelete(i); break; }
     refreshInbox();
 }
@@ -222,7 +230,7 @@ void cancelDelete(lv_event_t*) { lv_obj_set_hidden(deleteDialog,true); }
 void askDelete(lv_event_t* event) {
     deletingAll=lv_event_get_user_data(event)!=nullptr;
     if (!count) return;
-    deleteUid=detailUid;
+    deleteUid=detailUid; deleteAskedAt=millis();
     bool supported=false;
     for(size_t i=0;i<count;++i) if(notices[i].uid==deleteUid) supported=notices[i].canDismiss;
     lv_label_set_text(deletePrompt,deletingAll ? "Xóa tất cả? Mục iPhone không hỗ trợ sẽ chỉ ẩn trên HUD." :
@@ -235,7 +243,14 @@ void hidePopup() {
     lv_obj_set_hidden(noticePopup, true);
 }
 
+static lv_point_t popupPressed{};
+void onPopupPressed(lv_event_t*) { if (auto input = lv_indev_active()) lv_indev_get_point(input, &popupPressed); }
+
 void onPopup(lv_event_t*) {
+    lv_point_t released = popupPressed;
+    if (auto input = lv_indev_active()) lv_indev_get_point(input, &released);
+    // A swipe over the card puts it away; only a tap opens the message.
+    if (abs(released.x - popupPressed.x) > 24 || abs(released.y - popupPressed.y) > 24) { hidePopup(); return; }
     if (!popupUid) { hidePopup(); return; } // weather warning, not an inbox item
     detailUid=popupUid; detailOpen=true;
     refreshInbox();
@@ -246,17 +261,30 @@ void onPopupClose(lv_event_t*) { hidePopup(); }
 
 // Badge colour from the app id and the first letter of its display name (same as the inbox rows).
 void setPopupBadge(const char* appId, const char* name, uint32_t fixedColor) {
-    static const uint32_t badgeColors[]={0x3FA2F5,0xB78CFF,0x45D483,0xF5B83D,0xFF7A90,0x41DAF5};
+    static const uint32_t badgeColors[]={0x0A6CFF,0x9A3FD6,0x1E9E4A,0xC96A00,0xE0245E,0x0E8FA8};
     uint32_t hash=5381; for(const char* p=appId;*p;++p) hash=hash*33+uint8_t(*p);
     const uint32_t accent = fixedColor ? fixedColor : badgeColors[hash%6];
     lv_obj_set_style_bg_color(popupBadge, lv_color_hex(accent), 0);
-    lv_obj_set_style_border_color(noticePopup, lv_color_hex(accent), 0);
     char initial[5]={}; size_t n=1; if(uint8_t(name[0])>=0xC0) { n=2; while(n<4 && (uint8_t(name[n])&0xC0)==0x80) ++n; }
     memcpy(initial,name,std::min(n,strlen(name)));
     lv_label_set_text(popupApp, initial);
 }
 
+constexpr int POPUP_MAP_W = 208;
 void revealPopup(uint32_t ms) {
+    // Card as tall as its text. Over a live map only a strip with two lines at the bottom:
+    // the road comes first, a tap opens the whole message.
+    lv_obj_set_hidden(popupAppName, mapFull);
+    lv_obj_set_pos(popupBody, mapFull ? 50 : 8, mapFull ? 25 : 46);
+    lv_obj_set_width(popupBody, mapFull ? POPUP_MAP_W : 292);
+    lv_obj_update_layout(popupText);
+    const int height = mapFull ? 38 : std::min(182, std::max(44, int(lv_obj_get_height(popupText))));
+    const int total = height + (mapFull ? 31 : 54);
+    lv_obj_set_height(popupBody, height);
+    lv_obj_set_height(noticePopup, total);
+    lv_obj_set_style_outline_width(noticePopup, mapFull ? 0 : 4, 0);
+    lv_obj_set_y(noticePopup, mapFull ? 236 - total : (240 - total) / 2);
+    if (lv_obj_is_hidden(noticePopup)) overlayShownAt = millis();
     popupUntil = millis() + ms;
     if (popupBody) lv_obj_scroll_to_y(popupBody, 0, LV_ANIM_OFF);
     lv_obj_set_hidden(noticePopup, false);
@@ -277,9 +305,19 @@ void showNoticePopup(const phone::Notice& notice) {
     setFontSafeText(popupSender, sender, true);
     setFontSafeText(popupAppName, sub, true);
     const bool shortBody = strlen(body) <= 48 && !strchr(body, '\n');
-    lv_obj_set_style_text_font(popupText, shortBody ? &hud_font_vietnamese_24 : &hud_font_vietnamese, 0);
-    setFontSafeText(popupText, body, false);
-    revealPopup(8000);
+    if (mapFull) {
+        lv_obj_set_width(popupText, POPUP_MAP_W);
+        lv_obj_set_style_text_line_space(popupText, -2, 0);
+        lv_obj_set_style_text_font(popupText, &hud_font_vietnamese_14, 0);
+        setFontSafeText(popupText, body, true);
+    } else if (shortBody) {
+        lv_obj_set_width(popupText, 288);
+        lv_obj_set_style_text_font(popupText, &hud_font_vietnamese_24, 0);
+        setFontSafeText(popupText, body, false);
+    } else fitText(popupText, body, 288, 182);
+    size_t letters = 0; for (const char* p = body; *p; ++p) letters += (uint8_t(*p) & 0xC0) != 0x80;
+    // Long messages stay longer, except over the map where the road comes first.
+    revealPopup(mapFull || letters < 60 ? 8000 : std::min<uint32_t>(20000, 8000 + 50 * (letters - 60)));
 }
 
 void hideCallBanner() {
@@ -300,6 +338,8 @@ void showIncomingCallBanner(const phone::Notice& notice) {
     char sub[128];
     snprintf(sub, sizeof(sub), "Cuộc gọi đến · %s", app);
     setFontSafeText(callSub, sub, true);
+    overlayShownAt = millis();
+    lv_obj_set_y(callBanner, mapFull ? 184 : 6);        // keep the turn instructions visible
     lv_obj_set_hidden(callBanner, false);
     lv_obj_move_foreground(callBanner);
     wakeRequested = true;

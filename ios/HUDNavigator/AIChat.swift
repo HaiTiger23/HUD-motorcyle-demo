@@ -5,7 +5,7 @@ import AVFoundation
 import Security
 import UIKit
 
-private enum RouterKey {
+enum RouterKey {
     static func query(_ endpoint: String) -> [String: Any] {
         [kSecClass as String:kSecClassGenericPassword,kSecAttrService as String:"HUD.router",
          kSecAttrAccount as String:endpoint]
@@ -115,6 +115,8 @@ private final class RouterRedirectGuard: NSObject, URLSessionTaskDelegate {
     var timer: Timer?
     var session: UInt32=0
     var voicePurpose: UInt8=0
+    /// Spoken words for the HUD's YouTube search (voice purpose 2).
+    var onYouTubeSearch: ((String) -> Void)?
     let navigation: NavigationModel
     var generation=0
     var expectedSequence=0

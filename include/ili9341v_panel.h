@@ -2,6 +2,7 @@
 
 #include <Arduino.h>
 #include <TFT_eSPI.h>
+#include "lcd_dma.h"
 
 // Register values from the vendor's Arduino/Replaced files/ILI9341_Init.h.
 // This IPS panel needs different power, gamma and inversion settings from
@@ -29,6 +30,7 @@ inline void initIli9341vPanel(TFT_eSPI& panel) {
         {0x3A, 1, {0x55}},
         {0xF6, 2, {0x01, 0x30}},
         {0xB1, 2, {0x00, 0x1B}},
+        {0xB5, 4, {LCD_FRONT_PORCH, LCD_BACK_PORCH, 0x0A, 0x14}},   // about 69 frames a second
         {0xF2, 1, {0x00}},
         {0x26, 1, {0x01}},
         {0xE0, 15, {0x0F, 0x35, 0x31, 0x0B, 0x0E, 0x06, 0x49, 0xA7,

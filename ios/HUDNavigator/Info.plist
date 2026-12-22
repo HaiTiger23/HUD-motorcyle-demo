@@ -12,9 +12,12 @@
 <key>LSRequiresIPhoneOS</key><true/>
 <key>NSBluetoothAlwaysUsageDescription</key><string>Kết nối HUD để cài giao diện, thời gian sáng và bộ lọc thông báo.</string>
 <key>NSSpeechRecognitionUsageDescription</key><string>Chuyển câu nói thu từ mic trên HUD thành chữ để gửi cho trợ lý AI. Dịch vụ Apple có thể xử lý âm thanh qua Internet.</string>
+<key>NSCameraUsageDescription</key><string>Hiện hình máy ảnh trên HUD để bạn chụp từ xa.</string>
+<key>NSPhotoLibraryAddUsageDescription</key><string>Lưu ảnh bạn chụp từ HUD vào thư viện Ảnh.</string>
+<key>NSRemindersFullAccessUsageDescription</key><string>Hiện Lời nhắc trên HUD và đánh dấu đã xong khi bạn chạm.</string>
 <key>NSLocationWhenInUseUsageDescription</key><string>Lấy vị trí để tính tuyến và hiển thị chỉ đường trên HUD.</string>
 <key>NSLocationAlwaysAndWhenInUseUsageDescription</key><string>Cập nhật tuyến dẫn đường khi iPhone khóa màn hình.</string>
-<key>UIBackgroundModes</key><array><string>bluetooth-central</string><string>location</string></array>
+<key>UIBackgroundModes</key><array><string>bluetooth-central</string><string>location</string><string>audio</string></array>
 <key>UILaunchScreen</key><dict/>
 <key>UIApplicationSceneManifest</key><dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict>
 <key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string></array>

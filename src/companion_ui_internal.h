@@ -39,7 +39,8 @@ inline void bgColorIfChanged(lv_obj_t* obj, uint32_t rgb) {
         lv_obj_set_style_bg_color(obj, lv_color_hex(rgb), 0);
 }
 
-constexpr int PAGE_COUNT = 5;
+constexpr int PAGE_COUNT = 8;
+constexpr int APPS_PAGE = 5, APP_PAGE = 7;     // app menu (two pages) and the open app
 constexpr uint8_t SPEED_DIGITAL_FACE = 6, SPEED_DIAL_FACE = 7;
 constexpr uint8_t RIDE_FACE = 6;
 constexpr uint8_t PHONE_FACE = 8;
@@ -51,7 +52,7 @@ constexpr int INFO_ROWS = 20;
 constexpr int MUSIC_BUTTON_COUNT = 5;
 constexpr size_t MAP_W = 320, MAP_H = 240;
 constexpr int TURN_KINDS = 18;
-constexpr int QS_EDGE = 48, QS_CLAIM = 14, QS_OPEN = 36;
+constexpr int QS_EDGE = 48, QS_CLAIM = 16, QS_OPEN = 36;
 constexpr uint16_t QS_TIMEOUTS[] = {15, 30, 60, 120, 300, 0};
 
 struct Palette { uint32_t bg, panel, accent, text, muted, button, overlay; };
@@ -69,11 +70,10 @@ struct TurnIcon { lv_obj_t *shaft=nullptr, *head=nullptr, *extra=nullptr, *glyph
 
 extern uint32_t BG, PANEL, CYAN, WHITE, MUTED, BUTTON, OVERLAY;
 extern int viewWidth, viewHeight, pageWidth, pageHeight;
-extern lv_obj_t *inboxDeleteAll, *aiCloseButton, *aiHint, *aiListeningHint, *popupCloseButton, *mapPortraitHint;
+extern lv_obj_t *inboxDeleteAll, *aiCloseButton,  *aiListeningHint, *popupCloseButton, *mapPortraitHint;
 extern lv_obj_t* root;
 extern lv_obj_t* pages[PAGE_COUNT];
 extern lv_obj_t* pageDots[PAGE_COUNT];
-extern lv_obj_t* pageHeading;
 extern lv_obj_t* smallClock;
 extern lv_obj_t* lunarLabel;
 extern uint32_t swipeCount;
@@ -84,8 +84,7 @@ extern lv_obj_t* clockLabel;
 extern lv_obj_t* dateLabel;
 extern lv_obj_t* extraLabel;
 extern lv_obj_t* analog;
-extern lv_obj_t* hands[3];
-extern lv_point_precise_t handPoints[3][2];
+void flatButton(lv_obj_t* button);
 extern lv_obj_t *speedDigital, *speedDigitalValue, *speedDigitalStatus, *speedDigitalClock, *speedDigitalDate;
 extern lv_obj_t *speedDial, *speedDialValue, *speedDialClock, *speedDialNeedle;
 extern lv_point_precise_t speedDialNeedlePoints[2];
@@ -112,6 +111,14 @@ extern lv_obj_t* popupText;
 extern lv_obj_t* popupBadge;
 extern uint32_t popupUntil;
 extern uint32_t popupUid;
+// Inbox rows: built in companion_ui.cpp, copied into one picture by inbox_scroll.cpp.
+constexpr int INBOX_ROW_STEP = 52, INBOX_ROW_X = 0, INBOX_ROW_W = 294, INBOX_ROW_H = 48;
+constexpr int AI_ANSWER_W = 276, AI_LIST_H = 170;
+void layoutNavCard(bool twoTurns);
+void fitText(lv_obj_t* text, const char* value, int width, int height);   // 18 px, or 14 px when that saves scrolling
+void showDistance(lv_obj_t* target, const char* text);                   // digits large, words in Vietnamese
+void setStreet(lv_obj_t* target, const char* instruction, bool compact);  // drops the verb the arrow shows
+extern uint32_t overlayShownAt;         // a popup or banner has just covered the page
 extern lv_obj_t* inboxApp;
 extern lv_obj_t* inboxTitle;
 extern lv_obj_t* inboxBody;
@@ -301,6 +308,45 @@ lv_obj_t* messageArea(lv_obj_t* parent, int y, int height, lv_obj_t*& title, lv_
 lv_obj_t* iconButton(lv_obj_t* parent, int x, int y, int width, const char* icon,
                      lv_event_cb_t action, void* data = nullptr);
 
+// page_swipe.cpp
+bool showTopBar(bool visible);         // clock, battery and title above the pages
+void requestPage(int page);            // animated page change on the next tick
+bool pageSwipeTouch(bool down, int x, int y, bool starting, bool blocked);
+void pageSwipeCancelTouch();
+void pageSwipeTick();
+
+// apps.cpp
+void buildApps();
+void appsTick(uint32_t now);
+void appsPageShown();
+void appsEdgeSwipe();                  // up from the bottom edge
+bool menuTouch(bool down, int x, int y, bool starting);
+int swipeTarget(int page, int direction);
+bool isMenuPage(int page);
+bool appIsFullScreen();
+bool appFromMenu();                    // a built-in page that goes back to the menu
+void appBack();
+int appsOpenId();
+lv_obj_t* appsBarIcon();
+bool alarmRinging();
+int alarmCount();
+int vehicleLeft(int item);
+bool cameraShown();
+bool cameraDecoding();
+uint32_t cameraFrames();
+
+// touch_assist.cpp
+constexpr lv_obj_flag_t TOUCH_MODAL = LV_OBJ_FLAG_USER_1, TOUCH_EXACT = LV_OBJ_FLAG_USER_2;
+void touchModal(lv_obj_t* obj);        // a missed press never reaches what lies behind it
+void touchExact(lv_obj_t* obj);        // only a direct hit counts (cannot be undone)
+lv_point_t touchAim(lv_point_t finger);
+lv_obj_t* touchTarget(lv_point_t point);
+
+// inbox_scroll.cpp
+void buildInboxScroll();
+void inboxRowsChanged();               // text or colours of the rows are different now
+void inboxScrollTick(uint32_t now);
+
 // clock_faces.cpp
 void updateSpeedFaces(uint32_t now);
 void formatDistance(char* out, size_t size, uint32_t metres);
@@ -315,6 +361,13 @@ lv_obj_t* shade(lv_obj_t* parent, int y, int height, lv_opa_t top, lv_opa_t bott
 void buildInfograph();
 void applyFullFaceColors(bool photo);
 void updateInfograph();
+void updateDialRings();
+void setLunarRing(int day, int month, bool leap);
+extern lv_obj_t *dialRingBox, *rideSpeedBar, *dialRings[4];
+void arcIfChanged(lv_obj_t* arc, int value);
+void buildDials();
+void styleDials(int face, bool light);
+void updateDials(const tm& now, const char* lunar);
 void buildWallFace();
 void setIfChanged(lv_obj_t* obj, const char* text);
 const uint16_t* bakeWallpaper(int layout);
@@ -327,6 +380,7 @@ void resetMapPreview();
 bool decodeMapJpeg(const uint8_t* data, size_t size, uint16_t* out, unsigned width = MAP_W, unsigned height = MAP_H);
 void mapDecodeWorker(void*);
 void startMapDecode(const uint8_t* jpeg, size_t size);
+bool startPictureDecode(const uint8_t* jpeg, size_t size, uint16_t* out);   // 320x240, for the camera
 void clearMaps(bool force = false);
 void updateGoogleOverlay();
 void showNavigationNotice(const phone::Notice& notice);
@@ -346,6 +400,7 @@ void showFollowingTurn(lv_obj_t* caption, const TripInfo& trip, bool visible);
 void formatHazardPill(uint8_t kind, uint16_t metres, bool compact, char* out, size_t size, uint32_t& bg, uint32_t& border);
 void styleLimitSign(lv_obj_t* sign, const SafetyInfo& safety);
 void updateNavOverlay(uint32_t now);
+void placeNavWarnings();
 void cancelMapStop(lv_event_t*);
 void confirmMapStop(lv_event_t*);
 void askMapStop(lv_event_t*);
@@ -385,6 +440,7 @@ void confirmDelete(lv_event_t*);
 void cancelDelete(lv_event_t*);
 void askDelete(lv_event_t* event);
 void hidePopup();
+void onPopupPressed(lv_event_t*);
 void onPopup(lv_event_t*);
 void onPopupClose(lv_event_t*);
 void setPopupBadge(const char* appId, const char* name, uint32_t fixedColor = 0);
@@ -393,6 +449,7 @@ void showNoticePopup(const phone::Notice& notice);
 void hideCallBanner();
 void onCallBanner(lv_event_t*);
 void showIncomingCallBanner(const phone::Notice& notice);
+PhoneMusicCommand playCommand();
 void updateMusicControls();
 void musicHint(const char* text);
 void onMusicCommand(lv_event_t* event);
@@ -411,6 +468,7 @@ lv_obj_t* pillButton(lv_obj_t* parent, int x, int y, int w, int h, const char* i
 void refreshInfoPanel();
 void closeInfoPanel();
 void openInfoPanel();
+extern volatile int pendingInfo;       // 1 open from quick settings, 2 from the menu, -1 close
 void buildInfoPanel();
 void updateInfoPanel(uint32_t now);
 void refreshQuickSettings();

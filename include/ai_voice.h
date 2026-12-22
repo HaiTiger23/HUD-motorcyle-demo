@@ -31,7 +31,7 @@ bool aiVoiceBegin(); // Wire already initialized; never installs another I2C dri
 void aiVoiceAttach(NimBLEServer* server, NimBLEService* service);
 void aiVoiceReset();
 // purpose 0 is an AI question; 1 is an independent Maps destination search.
-bool aiVoiceStart(uint8_t purpose = 0);
+bool aiVoiceStart(uint8_t purpose = 0);   // 0 assistant, 1 destination, 2 YouTube search
 void aiVoiceStop();
 void aiVoiceCancel();
 bool aiVoiceBusy();
@@ -47,4 +47,5 @@ void aiVoiceToolTick();
 bool aiVoiceSetSpeakerVolume(uint8_t volume);
 bool aiVoiceTestSpeaker();
 bool aiVoicePlayTone(uint8_t pattern); // 0 test, 1 turn200m, 2 turn50m, 3 warn, 4 call
+bool aiVoicePlayAlarm();      // loud, whatever the volume setting
 bool aiVoiceSpeakerBusy();

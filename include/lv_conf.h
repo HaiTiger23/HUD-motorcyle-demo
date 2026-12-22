@@ -8,6 +8,8 @@
 #define LV_MEM_SIZE (512U * 1024U)
 #define LV_MEM_POOL_INCLUDE <esp_heap_caps.h>
 #define LV_MEM_POOL_ALLOC(size) heap_caps_malloc((size), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
+// Default is 33 ms (30 fps). Small updates and scrolling fit in a 60 fps frame.
+#define LV_DEF_REFR_PERIOD 16
 #define LV_USE_LOG 0
 #define LV_USE_ASSERT_NULL 1
 #define LV_USE_ASSERT_MALLOC 1
@@ -16,6 +18,7 @@
 #define LV_ASSERT_HANDLER abort();
 // hud_font_vietnamese uses the font converter's compressed bitmap format.
 #define LV_USE_FONT_COMPRESSED 1
+#define LV_USE_SNAPSHOT 1 // src/ui/inbox_scroll.cpp
 #define LV_USE_TJPGD 1
 #define LV_USE_FS_MEMFS 1
 #define LV_FS_MEMFS_LETTER 'M'

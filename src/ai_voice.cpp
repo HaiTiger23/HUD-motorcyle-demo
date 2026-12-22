@@ -248,6 +248,10 @@ void worker(void*) {
                        playBurst(784,3,8500) && playBurst(988,3,8500) && playBurst(784,3,8500))
                         playBurst(988,3,8500);
                     break;
+                case 5: // Alarm clock: two rising pairs
+                    if(playBurst(1175,5,15000) && playBurst(0,2,0) && playBurst(1568,7,15000) && playBurst(0,8,0) &&
+                       playBurst(1175,5,15000) && playBurst(0,2,0)) playBurst(1568,7,15000);
+                    break;
                 default: // Speaker test
                     playBurst(660,12,8000);
                     break;
@@ -356,7 +360,7 @@ void aiVoiceReset() {
     held=false; canceled=true; active=false; ++session;
     if(guard) {
         xSemaphoreTake(guard,portMAX_DELAY); view.question[0]=view.answer[0]=0; xSemaphoreGive(guard);
-        state("Mở HUD Connect, giữ màn hình để nói");
+        state("Mở HUD Connect rồi giữ để nói");
     }
 }
 bool aiVoiceStart(uint8_t purpose) {
@@ -367,7 +371,7 @@ bool aiVoiceStart(uint8_t purpose) {
     const auto peer=server->getPeerInfo(uint8_t(0));
     if(!peer.isEncrypted() || peer.getMTU()<100) return false;
     if(active) return false;
-    if(purpose > 1) return false;
+    if(purpose > 2) return false;
     ++session; phoneReady=0; canceled=false; processingAt=0; active=true; voicePurpose=purpose;
     xSemaphoreTake(guard,portMAX_DELAY);
     view.question[0]=view.answer[0]=0; memset(textSequence,0,sizeof(textSequence));
@@ -531,6 +535,12 @@ bool aiVoicePlayTone(uint8_t pattern) {
     const uint8_t vol=hudHardwareSettingsGet().speakerVolume;
     if(pattern>4 || held || active || toneBusy || playing || !vol || !aiVoiceSetSpeakerVolume(vol)) return false;
     tonePattern=pattern; toneBusy=true; tonePending=true; return true;
+}
+bool aiVoicePlayAlarm() {
+    // Heard even when the speaker is turned down; the caller puts the volume back afterwards.
+    const uint8_t volume=std::max<uint8_t>(80,hudHardwareSettingsGet().speakerVolume);
+    if(held || active || toneBusy || playing || !aiVoiceSetSpeakerVolume(volume)) return false;
+    tonePattern=5; toneBusy=true; tonePending=true; return true;
 }
 bool aiVoiceTestSpeaker() {
     if(held || active || toneBusy || playing || !aiVoiceSetSpeakerVolume(hudHardwareSettingsGet().speakerVolume)) return false;

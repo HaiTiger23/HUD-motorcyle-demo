@@ -101,6 +101,7 @@ void showRainWarning(const char* text) {
     setFontSafeText(popupSender, "Thời tiết", true);
     setFontSafeText(popupAppName, "Cảnh báo mưa", true);
     lv_obj_set_style_text_font(popupText, &hud_font_vietnamese, 0);
+    lv_obj_set_width(popupText, mapFull ? 208 : 288);
     char popup[160];
     snprintf(popup, sizeof(popup), "%s\nNhớ mang áo mưa", text);
     setFontSafeText(popupText, popup, false);
@@ -128,8 +129,8 @@ void updateRideFace(uint32_t now) {
     if (active != rideVisible) {
         rideVisible = active;
         lv_obj_set_hidden(rideFace, !active);
+        applySettings();        // the ride face may be see-through: hide the clock under it
         if (active) lv_obj_move_foreground(rideFace);
-        if (currentPage == 0) lv_label_set_text(pageHeading, hudLocked() ? "ĐÃ KHÓA" : active ? "ĐI XE" : "ĐỒNG HỒ");
     }
     if (!active) return;
     const int tenths = navStreamSpeedTenths();
@@ -139,10 +140,15 @@ void updateRideFace(uint32_t now) {
     if (tenths >= 0) snprintf(text, sizeof(text), "%d", (tenths + 5) / 10); else strlcpy(text, "--", sizeof(text));
     setIfChanged(rideSpeed, text);
     const bool speedWarn = hasSafety ? safety.overspeed : (tenths > 600);
+    const int fill = tenths >= 0 ? std::min(100, (tenths + 5) / 10) : 0;
+    if (lv_bar_get_value(rideSpeedBar) != fill) lv_bar_set_value(rideSpeedBar, fill, LV_ANIM_OFF);
+    const lv_color_t barColor = lv_color_hex(speedWarn ? 0xFF3B30 : 0x30D159);
+    if (!lv_color_eq(lv_obj_get_style_bg_color(rideSpeedBar, LV_PART_INDICATOR), barColor)) lv_obj_set_style_bg_color(rideSpeedBar, barColor, LV_PART_INDICATOR);
     textColorIfChanged(rideSpeed, speedWarn ? 0xFF3B30 : WHITE);
     if (rideLimitSign) {
         const bool showLimit = hasSafety && safety.speedLimitKmh > 0;
         lv_obj_set_hidden(rideLimitSign, !showLimit);
+        lv_obj_set_hidden(rideDate, showLimit);      // same place
         if (showLimit && rideLimitLabel) {
             snprintf(text, sizeof(text), "%u", unsigned(safety.speedLimitKmh));
             setIfChanged(rideLimitLabel, text);
@@ -163,21 +169,21 @@ void updateRideFace(uint32_t now) {
     setIfChanged(rideWeather, text);
     const uint32_t soft = softInk();
     textColorIfChanged(rideWeather, rainy ? 0xF5B83D : soft);
-    for (auto obj : {rideUnit, rideDate, rideLeftTitle, rideStreet}) textColorIfChanged(obj, soft);
+    for (auto obj : {rideUnit, rideDate, rideLeftTitle}) textColorIfChanged(obj, soft);
     // Over a photo the turn card needs a dark backing; the faint theme tint vanishes on bright images.
-    bgColorIfChanged(rideCard, photoShown() ? 0x000000 : BUTTON);
-    const lv_opa_t cardOpa = photoShown() ? 140 : wallState >= 1 ? 70 : LV_OPA_COVER;
+    bgColorIfChanged(rideCard, photoShown() ? 0x000000 : PANEL);
+    const lv_opa_t cardOpa = photoShown() ? 140 : LV_OPA_COVER;
     if (lv_obj_get_style_bg_opa(rideCard, LV_PART_MAIN) != cardOpa) lv_obj_set_style_bg_opa(rideCard, cardOpa, 0);
     bgColorIfChanged(rideArrow, tripActive ? 0x45D483 : BUTTON);
     textColorIfChanged(rideArrowIcon, tripActive ? 0x04170C : MUTED);
     const bool twoTurns = trip.active && trip.followingManeuver != 255;
-    lv_obj_set_y(rideStreet, twoTurns ? 29 : 36);
+    lv_obj_set_y(rideStreet, twoTurns ? 30 : 42);
     showFollowingTurn(rideThen, trip, twoTurns);
     if (!tripActive && ancsNavActive) {
         setIfChanged(rideLeftTitle, "Không cần app");
         setIfChanged(rideLeft, appName(navigationNotice.app));
-        setIfChanged(rideTurn, ancsNavCue.distanceText[0] ? ancsNavCue.distanceText : (ancsNavCue.maneuver == 6 ? "Đến nơi" : "Sắp rẽ"));
-        setFontSafeText(rideStreet, ancsNavCue.instruction, true);
+        showDistance(rideTurn, ancsNavCue.distanceText[0] ? ancsNavCue.distanceText : (ancsNavCue.maneuver == 6 ? "Đến nơi" : "Sắp rẽ"));
+        setStreet(rideStreet, ancsNavCue.instruction, false);
         setTurnIcon(rideTurnIcon, ancsNavCue.maneuver < TURN_KINDS ? ancsNavCue.maneuver : 0);
         bgColorIfChanged(rideArrow, 0x45D483);
         textColorIfChanged(rideArrowIcon, 0x04170C);
@@ -186,28 +192,28 @@ void updateRideFace(uint32_t now) {
         setIfChanged(rideLeftTitle, "Hôm nay");
         todayText(text, sizeof(text));
         setIfChanged(rideLeft, text);
-        setIfChanged(rideTurn, "Chưa có chuyến đi");
-        setIfChanged(rideStreet, "Vuốt sang Bản đồ để chọn điểm đến");
+        showDistance(rideTurn, "Chưa có chuyến đi");
+        setStreet(rideStreet, "Chạm để chọn điểm đến", false);
         setIfChanged(rideArrowIcon, LV_SYMBOL_GPS); setTurnIcon(rideTurnIcon, -1);
     } else if (trip.active) {
         formatDistance(text, sizeof(text), trip.remainingMetres);
         setIfChanged(rideLeft, text);
-        if (trip.simulating) strlcpy(text,"CHẠY THỬ",sizeof(text));
+        if (trip.simulating) strlcpy(text,"Chạy thử",sizeof(text));
         else if (trip.etaMinute < 1440) snprintf(text, sizeof(text), "Còn lại · đến %02u:%02u", unsigned(trip.etaMinute / 60), unsigned(trip.etaMinute % 60));
         else strlcpy(text, "Còn lại", sizeof(text));
         setIfChanged(rideLeftTitle, text);
         if (trip.maneuver == 6 && trip.turnMetres <= 30) strlcpy(text, "Đã đến nơi", sizeof(text));
         else formatDistance(text, sizeof(text), trip.turnMetres);
-        setIfChanged(rideTurn, text);
-        setFontSafeText(rideStreet, trip.instruction, true);
+        showDistance(rideTurn, text);
+        setStreet(rideStreet, trip.instruction, twoTurns);
         static const char* icons[] = {LV_SYMBOL_UP, LV_SYMBOL_LEFT, LV_SYMBOL_RIGHT, LV_SYMBOL_LEFT, LV_SYMBOL_RIGHT, LV_SYMBOL_REFRESH, LV_SYMBOL_GPS};
         (void)icons; setTurnIcon(rideTurnIcon, trip.maneuver < TURN_KINDS ? trip.maneuver : 0);
     } else {
         setIfChanged(rideLeft, "--");
         setIfChanged(rideLeftTitle, "Còn lại");
-        setIfChanged(rideTurn, "Đang dẫn đường");
-        if (hasGoogleGuide) setFontSafeText(rideStreet, googleGuide.message[0] ? googleGuide.message : googleGuide.title, true);
-        else setIfChanged(rideStreet, "Xem chi tiết ở trang Bản đồ");
+        showDistance(rideTurn, "Đang dẫn đường");
+        if (hasGoogleGuide) setStreet(rideStreet, googleGuide.message[0] ? googleGuide.message : googleGuide.title, false);
+        else setStreet(rideStreet, "Xem chi tiết ở trang Bản đồ", false);
         setIfChanged(rideArrowIcon, LV_SYMBOL_GPS); setTurnIcon(rideTurnIcon, -1);
     }
 }
@@ -241,9 +247,12 @@ lv_obj_t* shade(lv_obj_t* parent, int y, int height, lv_opa_t top, lv_opa_t bott
     return obj;
 }
 
-lv_obj_t* igRing(lv_obj_t* parent, int x, uint32_t color, const char* caption, int index) {
+// The same four gauges stand around the classic dial.
+lv_obj_t *dialRings[4], *dialRingValues[4];
+
+lv_obj_t* igRing(lv_obj_t* parent, int x, int y, uint32_t color, const char* caption, lv_obj_t*& value, int size = 70) {
     auto arc = lv_arc_create(parent);
-    lv_obj_set_pos(arc, x, 148); lv_obj_set_size(arc, 70, 70);
+    lv_obj_set_pos(arc, x, y); lv_obj_set_size(arc, size, size);
     lv_arc_set_bg_angles(arc, 0, 360); lv_arc_set_rotation(arc, 270);
     lv_arc_set_range(arc, 0, 100); lv_arc_set_value(arc, 0);
     lv_obj_remove_style(arc, nullptr, LV_PART_KNOB);
@@ -254,9 +263,9 @@ lv_obj_t* igRing(lv_obj_t* parent, int x, uint32_t color, const char* caption, i
     lv_obj_set_style_arc_color(arc, lv_color_hex(color), LV_PART_MAIN);
     lv_obj_set_style_arc_opa(arc, 60, LV_PART_MAIN);
     lv_obj_set_style_bg_opa(arc, LV_OPA_TRANSP, 0);
-    igRingValues[index] = label(arc, 0, 18, 70, "--", 0xFFFFFF, textFont);
-    lv_obj_set_style_text_align(igRingValues[index], LV_TEXT_ALIGN_CENTER, 0);
-    auto cap = label(arc, 0, 40, 70, caption, color, &hud_font_vietnamese_14);
+    value = label(arc, 0, size / 2 - 21, size, "--", 0xFFFFFF, textFont);
+    lv_obj_set_style_text_align(value, LV_TEXT_ALIGN_CENTER, 0);
+    auto cap = label(arc, 0, size / 2 + 2, size, caption, color, &hud_font_vietnamese_14);
     lv_obj_set_style_text_align(cap, LV_TEXT_ALIGN_CENTER, 0);
     return arc;
 }
@@ -267,22 +276,44 @@ void buildInfograph() {
     lv_obj_remove_style_all(igFace);
     lv_obj_set_size(igFace, 320, 240);
     lv_obj_remove_flag(igFace, LV_OBJ_FLAG_CLICKABLE);
-    igTime = label(igFace, 12, 4, 190, "--:--", 0xFFFFFF, &lv_font_montserrat_48);
-    igDay = label(igFace, 170, 24, 140, "", 0xFF9F0A, &hud_font_vietnamese_14);
-    lv_obj_set_style_text_align(igDay, LV_TEXT_ALIGN_RIGHT, 0);
-    igDate = label(igFace, 170, 40, 140, "", 0xFFFFFF, textFont);
-    lv_obj_set_style_text_align(igDate, LV_TEXT_ALIGN_RIGHT, 0);
-    igCard = box(igFace, 10, 66, 300, 74, 0x1C1C1E);
-    lv_obj_set_style_radius(igCard, 16, 0);
+    igTime = label(igFace, 0, 28, 320, "--:--", 0xFFFFFF, &hud_font_clock_80);
+    lv_obj_set_style_text_align(igTime, LV_TEXT_ALIGN_CENTER, 0);
+    igDay = label(igFace, 14, 4, 200, "", CYAN, textFont);
+    igDate = label(igFace, 0, 0, 10, "", 0xFFFFFF, textFont);      // part of igDay now
+    lv_obj_set_hidden(igDate, true);
+    igCard = box(igFace, 10, 114, 300, 38, 0x202022);
+    lv_obj_set_style_radius(igCard, 19, 0);
     lv_obj_remove_flag(igCard, LV_OBJ_FLAG_CLICKABLE);
-    igCardTitle = label(igCard, 14, 6, 272, "THỜI TIẾT", 0x64D2FF, &hud_font_vietnamese_14);
-    igCardValue = label(igCard, 14, 24, 272, "--", 0xFFFFFF, &hud_font_vietnamese_24);
-    lv_label_set_long_mode(igCardValue, LV_LABEL_LONG_MODE_DOTS); lv_obj_set_height(igCardValue, 28);
-    igCardSub = label(igCard, 14, 52, 272, "", 0x98989D, &hud_font_vietnamese_14);
-    const uint32_t colors[] = {0x30D158, 0xFF9F0A, 0x64D2FF, 0xFF453A};
-    const char* captions[] = {"PIN", "KM", "ÂM", "TIN"};
-    for (int i = 0; i < 4; ++i) igRings[i] = igRing(igFace, 10 + i * 78, colors[i], captions[i], i);
+    igCardTitle = label(igCard, 0, 0, 10, "", 0x64D2FF, &hud_font_vietnamese_14);
+    lv_obj_set_hidden(igCardTitle, true);
+    igCardValue = label(igCard, 16, 6, 190, "--", 0xFFFFFF, textFont);
+    lv_label_set_long_mode(igCardValue, LV_LABEL_LONG_MODE_DOTS); lv_obj_set_height(igCardValue, 25);
+    igCardSub = label(igCard, 206, 9, 80, "", 0x98989D, &hud_font_vietnamese_14);
+    lv_obj_set_style_text_align(igCardSub, LV_TEXT_ALIGN_RIGHT, 0);
+    const uint32_t colors[] = {0x30D159, 0xFF9F0B, 0x64D2FF, 0xFF453A};
+    const char* captions[] = {"pin", "km", "âm", "tin"};
+    for (int i = 0; i < 4; ++i) igRings[i] = igRing(igFace, 10 + i * 78, 160, colors[i], captions[i], igRingValues[i]);
     lv_obj_set_hidden(igFace, true);
+    dialRingBox = box(pages[0], 0, 0, 300, 200, BG);
+    lv_obj_set_style_bg_opa(dialRingBox, LV_OPA_TRANSP, 0);
+    lv_obj_remove_flag(dialRingBox, LV_OBJ_FLAG_CLICKABLE);
+    for (int i = 0; i < 4; ++i) {
+        dialRings[i] = igRing(dialRingBox, i % 2 ? 238 : 0, i < 2 ? 0 : 138, colors[i], captions[i], dialRingValues[i], 62);
+        lv_obj_set_style_text_color(dialRingValues[i], lv_color_hex(WHITE), 0);
+    }
+    lv_obj_move_to_index(dialRingBox, 0);
+    lv_obj_set_hidden(dialRingBox, true);
+}
+
+void setLunarRing(int day, int month, bool leap) {
+    char text[16]; snprintf(text, sizeof(text), "%d/%d%s", day, month, leap ? "N" : "");
+    for (auto value : {igRingValues[2], dialRingValues[2]}) {
+        setIfChanged(value, text);
+        const bool wide = strlen(text) > 4;           // the ring leaves about 54 px
+        lv_obj_set_style_text_font(value, wide ? &hud_font_vietnamese_14 : textFont, 0);
+        lv_obj_set_y(value, (value == dialRingValues[2] ? 10 : 14) + (wide ? 3 : 0));
+    }
+    for (auto ring : {igRings[2], dialRings[2]}) lv_arc_set_value(ring, day * 100 / 30);
 }
 
 // Full-screen faces follow the theme on a colour background (light themes stay light)
@@ -294,30 +325,28 @@ void applyFullFaceColors(bool photo) {
         textColorIfChanged(obj, ink);
     textColorIfChanged(igCardSub, soft);
     // Over a photo: dark glass, not white glass (white text on white glass vanishes on bright images).
-    bgColorIfChanged(igCard, photo ? 0x000000 : light ? PANEL : 0x1C1C1E);
+    bgColorIfChanged(igCard, photo ? 0x000000 : light ? PANEL : 0x202022);
     lv_obj_set_style_bg_opa(igCard, photo ? 130 : LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(igCard, light ? 1 : 0, 0);
-    lv_obj_set_style_border_color(igCard, lv_color_hex(BUTTON), 0);
     // iPhone face: a white clock would vanish on a light background.
     const uint32_t clock = wallpaperColor();
     textColorIfChanged(wallClock, light && clock == 0xFFFFFF ? WHITE : clock);
     for (int i = 0; i < 3; ++i) {
-        bgColorIfChanged(wallPills[i], light ? BUTTON : photo ? 0x000000 : 0xFFFFFF);
-        lv_obj_set_style_bg_opa(wallPills[i], light ? LV_OPA_COVER : photo ? 110 : 46, 0);
-        lv_obj_set_style_border_opa(wallPills[i], light ? 0 : 70, 0);
+        bgColorIfChanged(wallPills[i], photo ? 0x000000 : PANEL);
+        lv_obj_set_style_bg_opa(wallPills[i], photo ? 130 : LV_OPA_COVER, 0);
         textColorIfChanged(wallPillValues[i], ink);
         textColorIfChanged(lv_obj_get_child(wallPills[i], 0), soft);
     }
     // Backdrop: theme background (dark twin over photos is handled by the photo itself).
-    const bool infograph = wallState == 3;
-    bgColorIfChanged(wallFace, light ? BG : infograph ? 0x000000 : BG);
-    lv_obj_set_style_bg_grad_color(wallFace, lv_color_hex(light ? PANEL : infograph ? 0x000000 : 0x05070C), 0);
+    bgColorIfChanged(wallFace, BG);
+    lv_obj_set_style_bg_grad_dir(wallFace, LV_GRAD_DIR_NONE, 0);
 }
 
 void arcIfChanged(lv_obj_t* arc, int value) {
     value = std::max(0, std::min(100, value));
     if (lv_arc_get_value(arc) != value) lv_arc_set_value(arc, value);
 }
+
+static void updateRings(lv_obj_t* const* rings, lv_obj_t* const* values);
 
 void updateInfograph() {
     char text[64]; bool rainy = false;
@@ -327,27 +356,40 @@ void updateInfograph() {
         setIfChanged(igCardValue, text);
         textColorIfChanged(igCardValue, rainy ? 0xF5A623 : (wallpaperBackground() && wallpaperHas() ? 0xFFFFFF : WHITE));
         if (w.sunriseMinute < 1440 && w.sunsetMinute < 1440)
-            snprintf(text, sizeof(text), "Mọc %02u:%02u  ·  Lặn %02u:%02u", unsigned(w.sunriseMinute / 60), unsigned(w.sunriseMinute % 60),
-                     unsigned(w.sunsetMinute / 60), unsigned(w.sunsetMinute % 60));
+            {
+            // Whichever comes next: sunrise at night, sunset by day.
+            const time_t at = time(nullptr) + utcOffset; tm d{}; gmtime_r(&at, &d);
+            const int minute = d.tm_hour * 60 + d.tm_min;
+            const bool day = clockValid && minute >= w.sunriseMinute && minute < w.sunsetMinute;
+            const unsigned next = day ? w.sunsetMinute : w.sunriseMinute;
+            snprintf(text, sizeof(text), "%s %02u:%02u", day ? "Lặn" : "Mọc", next / 60, next % 60);
+        }
         else text[0] = 0;
         setIfChanged(igCardSub, text);
     } else {
-        setIfChanged(igCardValue, "Chưa có dữ liệu");
-        setIfChanged(igCardSub, "Mở HUD Connect để cập nhật");
+        setIfChanged(igCardValue, "Chưa có thời tiết");
+        setIfChanged(igCardSub, "");
     }
+    updateRings(igRings, igRingValues);
+}
+
+void updateDialRings() { updateRings(dialRings, dialRingValues); }
+
+static void updateRings(lv_obj_t* const* rings, lv_obj_t* const* values) {
+    char text[16];
     const BatteryStatus bat = batteryRead();
     if (bat.percent >= 0) snprintf(text, sizeof(text), "%d", bat.percent); else strlcpy(text, "--", sizeof(text));
-    setIfChanged(igRingValues[0], text);
-    arcIfChanged(igRings[0], std::max(0, bat.percent));
+    setIfChanged(values[0], text);
+    arcIfChanged(rings[0], std::max(0, bat.percent));
     uint32_t metres = 0;
     todayMetres(metres);   // 0 for a previous day's figure, same rule as the other faces
     if (metres >= 10000) snprintf(text, sizeof(text), "%u", unsigned((metres + 500) / 1000));
     else snprintf(text, sizeof(text), "%u,%u", unsigned(metres / 1000), unsigned(metres % 1000 / 100));
-    setIfChanged(igRingValues[1], text);
-    arcIfChanged(igRings[1], int(metres / 10 / KM_GOAL));
+    setIfChanged(values[1], text);
+    arcIfChanged(rings[1], int(metres / 10 / KM_GOAL));
     snprintf(text, sizeof(text), "%u", unsigned(count));
-    setIfChanged(igRingValues[3], text);
-    arcIfChanged(igRings[3], int(std::min<size_t>(count, 10) * 10));
+    setIfChanged(values[3], text);
+    arcIfChanged(rings[3], int(std::min<size_t>(count, 10) * 10));
 }
 
 void buildWallFace() {
@@ -366,7 +408,7 @@ void buildWallFace() {
     wallDate = label(wallFace, 0, 22, 320, "", 0xFFFFFF, textFont);
     lv_obj_set_style_text_align(wallDate, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_opa(wallDate, 230, 0);
-    wallClock = label(wallFace, 0, 64, 320, "--:--", 0xFFFFFF, &hud_font_clock_80);
+    wallClock = label(wallFace, 0, 46, 320, "--:--", 0xFFFFFF, &hud_font_clock_110);
     lv_obj_set_style_text_align(wallClock, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_letter_space(wallClock, -2, 0);
     wallHint = label(wallFace, 0, 150, 320, "Chọn ảnh nền trong app HUD Connect", 0xFFFFFF, &hud_font_vietnamese_14);
@@ -375,21 +417,17 @@ void buildWallFace() {
     // Glass widgets, like the iOS lock screen widget row.
     const char* titles[] = {"Thời tiết", "Âm lịch", "Hôm nay"};
     for (int i = 0; i < 3; ++i) {
-        auto pill = box(wallFace, 10 + i * 102, 182, 96, 48, 0xFFFFFF);
+        auto pill = box(wallFace, 10 + i * 102, 172, 96, 58, 0x202022);
         wallPills[i] = pill;
-        lv_obj_set_style_radius(pill, 16, 0);
+        lv_obj_set_style_radius(pill, 20, 0);
         lv_obj_set_style_bg_opa(pill, 46, 0);
-        lv_obj_set_style_border_width(pill, 1, 0);
-        lv_obj_set_style_border_color(pill, lv_color_hex(0xFFFFFF), 0);
-        lv_obj_set_style_border_opa(pill, 70, 0);
         lv_obj_remove_flag(pill, LV_OBJ_FLAG_CLICKABLE);
-        auto title = label(pill, 0, 4, 96, titles[i], 0xFFFFFF, &hud_font_vietnamese_14);
+        auto title = label(pill, 0, 32, 96, titles[i], 0xFFFFFF, &hud_font_vietnamese_14);
         lv_obj_set_style_text_align(title, LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_set_style_text_opa(title, 180, 0);
-        wallPillValues[i] = label(pill, 4, 22, 88, "--", 0xFFFFFF, textFont);
+        wallPillValues[i] = label(pill, 4, 7, 88, "--", 0xFFFFFF, textFont);
         lv_obj_set_style_text_align(wallPillValues[i], LV_TEXT_ALIGN_CENTER, 0);
         lv_label_set_long_mode(wallPillValues[i], LV_LABEL_LONG_MODE_DOTS);
-        lv_obj_set_height(wallPillValues[i], 22);
+        lv_obj_set_height(wallPillValues[i], 25);
     }
     buildInfograph();
     lv_obj_move_to_index(wallFace, 0); // under the status bar and pages
@@ -407,6 +445,10 @@ const uint16_t* bakeWallpaper(int layout) {
     static uint16_t* shaded = static_cast<uint16_t*>(heap_caps_malloc(WALL_W * WALL_H * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     const uint16_t* src = wallpaperPixels();
     if (!shaded || !src) return src;
+    static int bakedLayout = -1; static uint32_t bakedRevision = 0;
+    const int shadeKind = layout == 2 ? 2 : 1;
+    if (bakedLayout == shadeKind && bakedRevision == wallpaperRevision()) return shaded;
+    bakedLayout = shadeKind; bakedRevision = wallpaperRevision();
     for (int y = 0; y < WALL_H; ++y) {
         int alpha = 110;                                   // classic faces: ~43% dim
         if (layout == 2) alpha = y < 110 ? 150 * (110 - y) / 110 : y >= 130 ? 190 * (y - 130) / 110 : 0;
@@ -424,7 +466,6 @@ const uint16_t* bakeWallpaper(int layout) {
 void setLockLayout(bool on) {
     for (auto obj : {wallDate, wallClock, wallPills[0], wallPills[1], wallPills[2]}) lv_obj_set_hidden(obj, !on);
     for (auto obj : {wallDim, wallTopShade, wallBottomShade}) lv_obj_set_hidden(obj, true); // baked instead
-    lv_obj_set_hidden(pageHeading, on);
     lv_obj_set_hidden(smallClock, on);
 }
 
@@ -451,14 +492,8 @@ void updateWallFace(uint32_t now) {
         // Ride face: see-through panel and a glass card over the photo.
         lv_obj_set_style_bg_opa(rideFace, active ? LV_OPA_TRANSP : LV_OPA_COVER, 0);
         lv_obj_set_style_bg_opa(rideCard, active ? 70 : LV_OPA_COVER, 0);
-        lv_obj_set_style_border_width(rideCard, active ? 1 : 0, 0);
-        lv_obj_set_style_border_color(rideCard, lv_color_hex(0xFFFFFF), 0);
-        lv_obj_set_style_border_opa(rideCard, 80, 0);
-        // Analog dials sit on a translucent disc instead of a solid one.
-        lv_obj_set_style_bg_opa(analog, active ? 120 : LV_OPA_COVER, 0);
         setLockLayout(state == 2);
         lv_obj_set_hidden(igFace, state != 3);
-        lv_obj_set_hidden(pageHeading, state >= 2);
         lv_obj_set_hidden(smallClock, state >= 2);
 
         wallShownRevision = 0; // refresh image/colour below

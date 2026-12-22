@@ -7,6 +7,7 @@ import PhotosUI
     @StateObject private var bluetooth: BluetoothLink
     @StateObject private var navigation: NavigationModel
     @StateObject private var ai: AIChatModel
+    @StateObject private var apps: HUDApps
     @Environment(\.scenePhase) private var scenePhase
     @State private var selectedTab = 0
     init() {
@@ -14,7 +15,12 @@ import PhotosUI
         _bluetooth = StateObject(wrappedValue: link)
         let nav = NavigationModel(bluetooth: link)
         _navigation = StateObject(wrappedValue: nav)
-        _ai = StateObject(wrappedValue: AIChatModel(bluetooth:link,navigation:nav))
+        let chat = AIChatModel(bluetooth:link,navigation:nav)
+        _ai = StateObject(wrappedValue: chat)
+        // Created here, not on first display: a background relaunch must answer the HUD too.
+        let hudApps = HUDApps(bluetooth: link, navigation: nav)
+        _apps = StateObject(wrappedValue: hudApps)
+        chat.onYouTubeSearch = { [weak hudApps] words in Task { await hudApps?.searchYouTube(words) } }
     }
     var body: some Scene {
         WindowGroup {
@@ -25,6 +31,12 @@ import PhotosUI
                     .tabItem { Label("Cài đặt", systemImage: "slider.horizontal.3") }.tag(1)
                 AIChatView(ai:ai,bluetooth:bluetooth)
                     .tabItem { Label("AI",systemImage:"sparkles") }.tag(2)
+                HUDAppsView(apps: apps, bluetooth: bluetooth)
+                    .tabItem { Label("Ứng dụng", systemImage: "square.grid.2x2.fill") }.tag(3)
+            }
+            .overlay {
+                if apps.cameraShown { HUDCameraView(apps: apps) }
+                else if apps.playerShown { HUDPlayerView(apps: apps, player: apps.player) }
             }
             .task {
                 ai.refreshAuthorization()

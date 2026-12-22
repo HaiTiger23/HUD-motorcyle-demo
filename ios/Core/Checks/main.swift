@@ -238,3 +238,43 @@ precondition(cueTracker.update(stepEnd:500,distanceToTurn:190,maneuver:2) == nil
 precondition(cueTracker.update(stepEnd:500,distanceToTurn:50,maneuver:2) == .imminent50m)
 precondition(cueTracker.update(stepEnd:1000,distanceToTurn:20,maneuver:6) == .arrived)
 print("Safety packet, quick POI request and turn cue tracker checks passed")
+precondition(HUDAppWire.Command(Data([0x81,3,1,0,0x78,0x56,0x34,0x12]))?.value == 0x12345678)
+precondition(HUDAppWire.Command(Data([0x81,3,1,0,0,0,0])) == nil && HUDAppWire.Command(Data([0x81,4,1,0,0,0,0,0])) == nil)
+let appHours = (0..<30).map { HUDAppWire.Hour(temperature: Double($0) - 3.4, rain: $0 * 5, code: [0,2,3,45,61,95][$0 % 6], isDay: $0 % 2 == 0) }
+let appWeather = HUDAppWire.weather(appHours, startHour: 17, minutes: 75, place: "Cầu Giấy", maxWrite: 182)!
+precondition(appWeather.count == 5 + 24 * 3 + "Cầu Giấy".utf8.count)
+precondition(HUDAppWire.weather(appHours, startHour: 0, minutes: 0, place: "Cầu Giấy", maxWrite: 20)!.count <= 20)
+let longTitle = String(repeating: "Nhắc việc rất dài ", count: 20)
+var appItems: [HUDAppWire.Reminder] = []
+for i in 0..<14 {
+    let due: Date? = i == 2 ? nil : Date(timeIntervalSince1970: 1_798_000_000 + Double(i))
+    appItems.append(HUDAppWire.Reminder(id: UInt32(i + 1), title: i == 1 ? longTitle : "Việc \(i)", due: due, hasTime: i == 0))
+}
+let appReminders = HUDAppWire.reminders(appItems, token: 7, maxWrite: 182)
+precondition(appReminders.count == 12 && appReminders.allSatisfy { $0.count <= 182 && String(data: $0.dropFirst(13), encoding: .utf8) != nil })
+let appVideos = HUDAppWire.videos(["Nhạc Trịnh", ""], token: 3, maxWrite: 182)
+precondition(HUDAppWire.reminders([], token: 1, maxWrite: 182) == [Data([0x21,1,0,0])])
+precondition(HUDAppWire.identifier("abc") == 0x1A47E90B)
+for (link, want) in [("https://youtu.be/dQw4w9WgXcQ?si=x", "https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
+                     ("youtube.com/shorts/dQw4w9WgXcQ", "https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
+                     ("https://m.youtube.com/watch?v=dQw4w9WgXcQ&list=PL123456", "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PL123456"),
+                     ("https://music.youtube.com/playlist?list=PL123456", "https://www.youtube.com/playlist?list=PL123456")] {
+    precondition(HUDAppWire.youTubeLink(link)?.absoluteString == want, link)
+}
+for link in ["https://example.com/watch?v=dQw4w9WgXcQ", "javascript:alert(1)", "https://youtube.com.evil.com/watch?v=dQw4w9WgXcQ", ""] {
+    precondition(HUDAppWire.youTubeLink(link) == nil, link)
+}
+print("HUD app packets, commands and YouTube links passed")
+// The firmware's decoder can be run over exactly these bytes.
+if CommandLine.arguments.contains("--app-packets") {
+    for data in [appWeather, HUDAppWire.state(.camera, 3, "Mở HUD Connect"), HUDAppWire.reminders([], token: 1, maxWrite: 182)[0]] + appReminders + appVideos {
+        print("PACKET " + data.map { String(format: "%02x", $0) }.joined())
+    }
+}
+let foundVideos = HUDYouTubeSearch.parse(Data(#"{"items":[{"id":{"kind":"youtube#video","videoId":"dQw4w9WgXcQ"},"snippet":{"title":"Tr\u1ecbnh &amp; B\u1ea1n &#39;24"}},{"id":{"kind":"youtube#channel"},"snippet":{"title":"x"}}]}"#.utf8))
+precondition(foundVideos == [.init(title: "Trịnh & Bạn '24", url: URL(string: "https://www.youtube.com/watch?v=dQw4w9WgXcQ")!)])
+precondition(HUDYouTubeSearch.parse(Data("{}".utf8)) == nil)
+let searchRequest = HUDYouTubeSearch.request("  nhạc trịnh & bolero ", key: "K", bundle: "b")!
+precondition(searchRequest.url!.absoluteString.hasSuffix("q=nh%E1%BA%A1c%20tr%E1%BB%8Bnh%20%26%20bolero") && !searchRequest.url!.absoluteString.contains("key="))
+precondition(HUDYouTubeSearch.request(" ", key: "K", bundle: "b") == nil && HUDYouTubeSearch.request("a", key: "", bundle: "b") == nil)
+print("YouTube search request and results passed")

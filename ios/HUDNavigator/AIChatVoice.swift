@@ -72,7 +72,7 @@ extension AIChatModel {
         guard let id=HUDVoiceWire.session(data) else { return }
         if data.first==0xA0 {
             guard (data.count==8 || data.count==9), data[5]==0x80, data[6]==0x3e, data[7]==1,
-                  (data.count==8 || data[8]<=1) else { return }
+                  (data.count==8 || data[8]<=2) else { return }
             cancelLocal(); session=id; busy=true; bluetooth.voiceActive=true
             voicePurpose=data.count==9 ? data[8] : 0
             HUDDiagnostics.record("HUD speech session: purpose=\(voicePurpose); appState=\(UIApplication.shared.applicationState.rawValue)")
@@ -233,6 +233,12 @@ extension AIChatModel {
         if voicePurpose == 1 {
             publishStatus("Đang tìm địa điểm…"); phase(3); busy=false; bluetooth.voiceActive=false
             navigation.findFromHUDVoice(question,session:session)
+            finishBackgroundIfIdle()
+            return
+        }
+        if voicePurpose == 2 {
+            publishStatus("Đang tìm trên YouTube…"); phase(3); busy=false; bluetooth.voiceActive=false
+            onYouTubeSearch?(question)
             finishBackgroundIfIdle()
             return
         }

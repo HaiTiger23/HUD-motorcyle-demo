@@ -1,4 +1,5 @@
 #include "../companion_ui_internal.h"
+#include "transition.h"
 
 namespace hud_ui {
 lv_obj_t* pillButton(lv_obj_t* parent,int x,int y,int w,int h,const char* icon,const char* text,uint32_t fill) {
@@ -21,7 +22,7 @@ lv_obj_t* pillButton(lv_obj_t* parent,int x,int y,int w,int h,const char* icon,c
 // ---------------- Device information ----------------
 const char* const INFO_LABELS[INFO_ROWS] = {
     "#Chip", "Mẫu chip", "CPU", "Nhiệt độ chip", "Đã chạy",
-    "#Bộ nhớ", "Chương trình", "RAM trống", "PSRAM trống", "Ảnh nền (LittleFS)", "Cài đặt (NVS)",
+    "#Bộ nhớ", "Chương trình", "RAM trống", "PSRAM trống", "Ảnh nền", "Cài đặt (NVS)",
     "#Pin", "Pin", "Điện áp",
     "#Kết nối", "iPhone", "Bluetooth MAC",
     "#Phần mềm", "Firmware", "ESP-IDF / LVGL"};
@@ -30,6 +31,9 @@ void formatBytes(char* out, size_t size, size_t bytes) {
     if (bytes >= 1024 * 1024) snprintf(out, size, "%u,%u MB", unsigned(bytes / 1048576), unsigned(bytes % 1048576 * 10 / 1048576));
     else snprintf(out, size, "%u KB", unsigned((bytes + 512) / 1024));
 }
+
+// Reads through the whole program (over 200 ms), so once while starting; it cannot change.
+static size_t programSize() { static const size_t size = ESP.getSketchSize(); return size; }
 
 void refreshInfoPanel() {
     char a[24], b[24], v[64];
@@ -41,7 +45,7 @@ void refreshInfoPanel() {
     if (up >= 3600) snprintf(v, sizeof(v), "%u giờ %u phút", unsigned(up / 3600), unsigned(up / 60 % 60));
     else snprintf(v, sizeof(v), "%u phút %u giây", unsigned(up / 60), unsigned(up % 60));
     set(4, v);
-    const size_t sketch = ESP.getSketchSize(), slot = sketch + ESP.getFreeSketchSpace();
+    const size_t sketch = programSize(), slot = sketch + ESP.getFreeSketchSpace();
     formatBytes(a, sizeof(a), sketch); formatBytes(b, sizeof(b), slot);
     snprintf(v, sizeof(v), "%s / %s (%u%%)", a, b, unsigned(slot ? sketch * 100 / slot : 0)); set(6, v);
     formatBytes(a, sizeof(a), ESP.getFreeHeap()); formatBytes(b, sizeof(b), ESP.getHeapSize());
@@ -60,12 +64,11 @@ void refreshInfoPanel() {
     else strlcpy(v, "--", sizeof(v));
     set(10, v);
     const BatteryStatus bat = batteryRead();
-    if (bat.percent >= 0) snprintf(v, sizeof(v), "%d%%%s", bat.percent,
-        bat.chargingEstimated ? " · có thể đang sạc" : bat.usbHost ? " · USB" : "");
-    else if (bat.present) strlcpy(v, "Đang đo pin…", sizeof(v));
+    if (bat.percent >= 0) snprintf(v, sizeof(v), "%d%% · %d mV%s", bat.percent, bat.millivolts,
+        bat.chargingEstimated ? " · sạc?" : bat.usbHost ? " · USB" : "");
+    else if (bat.present) strlcpy(v, "Đang đo pin...", sizeof(v));
     else strlcpy(v, bat.usbHost ? "USB · chưa thấy pin" : "Chưa thấy pin", sizeof(v));
     set(12, v);
-    snprintf(v, sizeof(v), "%d mV", bat.millivolts); set(13, v);
     set(15, !phoneLinkEnabled() ? "BLE đang tắt" : linkSecured ? "Đã kết nối" : "Chưa kết nối");
     set(16, NimBLEDevice::getAddress().toString().c_str());
     set(18, __DATE__ " " __TIME__);
@@ -73,11 +76,10 @@ void refreshInfoPanel() {
     set(19, v);
 }
 
-// Back to the quick-settings panel it was opened from.
-void closeInfoPanel() {
-    lv_obj_set_hidden(infoPanel, true);
-    pendingQs = 1;
-}
+volatile int pendingInfo = 0;
+static bool infoFromMenu = false, qsFromMenu = false;
+static lv_obj_t* qsBack = nullptr;
+void closeInfoPanel() { pendingInfo = -1; }
 
 void onInfoGesture(lv_event_t*) {
     auto input = lv_indev_active();
@@ -95,34 +97,39 @@ void openInfoPanel() {
     lv_obj_move_foreground(infoPanel);
 }
 
+static lv_obj_t* backArrow(lv_obj_t* panel, lv_event_cb_t action) {
+    auto button = box(panel, 0, 0, 64, 32, BG); lv_obj_set_style_bg_opa(button, LV_OPA_TRANSP, 0);
+    lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE); lv_obj_add_event_cb(button, action, LV_EVENT_CLICKED, nullptr);
+    label(button, 12, 6, 30, LV_SYMBOL_LEFT, CYAN, &lv_font_montserrat_18);
+    return button;
+}
+
 void buildInfoPanel() {
+    programSize();
     infoPanel = box(lv_layer_top(), 0, 0, 320, 240, BG);
     lv_obj_set_style_radius(infoPanel, 0, 0);
     lv_obj_set_gesture_bubble(infoPanel, false);
     lv_obj_add_flag(infoPanel, LV_OBJ_FLAG_CLICKABLE);
-    // Back: swipe right anywhere (no button needed).
-    label(infoPanel, 12, 8, 180, "THÔNG TIN THIẾT BỊ", CYAN, &hud_font_vietnamese_14);
+    // Back: the arrow, or swipe right anywhere.
+    backArrow(infoPanel, [](lv_event_t*) { closeInfoPanel(); });
     infoStatus = label(infoPanel, 150, 8, 160, "", WHITE, &hud_font_vietnamese_14);
     lv_obj_set_style_text_align(infoStatus, LV_TEXT_ALIGN_RIGHT, 0);
     lv_obj_add_event_cb(infoPanel, onInfoGesture, LV_EVENT_GESTURE, nullptr);
     infoList = box(infoPanel, 6, 32, 308, 206, BG);
+    lv_obj_set_event_bubble(infoList,false); // a scroll state on the parents redraws the whole screen
     lv_obj_set_scrollable(infoList, true); lv_obj_set_scroll_dir(infoList, LV_DIR_VER);
     lv_obj_set_gesture_bubble(infoList, false);
     lv_obj_add_event_cb(infoList, onInfoGesture, LV_EVENT_GESTURE, nullptr);
+    // Plain lines without section titles, what the owner looks for first on top.
+    static const uint8_t order[] = {12, 15, 18, 4, 3, 9, 7, 8, 6, 10, 1, 2, 16, 19};
     int y = 0;
-    for (int i = 0; i < INFO_ROWS; ++i) {
-        infoValues[i] = nullptr;
-        if (INFO_LABELS[i][0] == '#') { // section header
-            label(infoList, 6, y + (i ? 6 : 0), 290, INFO_LABELS[i] + 1, CYAN, &hud_font_vietnamese_14);
-            y += i ? 28 : 22; continue;
-        }
-        auto row = box(infoList, 0, y, 296, 26, PANEL);
-        lv_obj_set_style_radius(row, 8, 0);
-        label(row, 8, 4, 120, INFO_LABELS[i], MUTED, &hud_font_vietnamese_14);
-        infoValues[i] = label(row, 120, 4, 170, "", WHITE, &hud_font_vietnamese_14);
+    for (auto& value : infoValues) value = nullptr;
+    for (const uint8_t i : order) {
+        label(infoList, 4, y, 124, INFO_LABELS[i], MUTED, &hud_font_vietnamese_14);
+        infoValues[i] = label(infoList, 124, y, 170, "", WHITE, &hud_font_vietnamese_14);
         lv_obj_set_style_text_align(infoValues[i], LV_TEXT_ALIGN_RIGHT, 0);
-        lv_label_set_long_mode(infoValues[i], LV_LABEL_LONG_MODE_DOTS); lv_obj_set_height(infoValues[i], 18);
-        y += 30;
+        lv_label_set_long_mode(infoValues[i], LV_LABEL_LONG_MODE_DOTS); lv_obj_set_height(infoValues[i], 20);
+        y += 22;
     }
     lv_obj_set_hidden(infoPanel, true);
 }
@@ -130,18 +137,25 @@ void buildInfoPanel() {
 void updateInfoPanel(uint32_t now) {
     if (!infoPanel || lv_obj_is_hidden(infoPanel)) return;
     if (hudLocked()) { lv_obj_set_hidden(infoPanel, true); return; }
-    if (now - infoRefreshedAt >= 1000) { infoRefreshedAt = now; refreshInfoPanel(); }
+    if (int32_t(now - infoRefreshedAt) >= 1000 && !transitionActive()) { infoRefreshedAt = now; refreshInfoPanel(); }
 }
 
 // ---------------- Quick settings ----------------
+static lv_obj_t* qsBars[2];
 void refreshQuickSettings() {
     if(!qsPanel) return;
     const auto& hw=hudHardwareSettingsGet();
     if(hudAutoBrightness()) lv_label_set_text_fmt(qsBrightValue,"Tự động · %u%%",unsigned(autoBrightnessLevel()));
-    else lv_label_set_text_fmt(qsBrightValue,"%u%%",unsigned(hw.brightness));
+    else lv_label_set_text_fmt(qsBrightValue,"Sáng · %u%%",unsigned(hw.brightness));
+    lv_bar_set_value(qsBars[0],hudAutoBrightness() ? autoBrightnessLevel() : hw.brightness,LV_ANIM_OFF);
+    lv_bar_set_value(qsBars[1],hw.speakerVolume,LV_ANIM_OFF);
+    for(auto bar : qsBars) {
+        lv_obj_set_style_bg_color(bar,lv_color_hex(PANEL),LV_PART_MAIN);
+        lv_obj_set_style_bg_color(bar,lv_color_hex(hudSettingsGet().theme>=4 ? 0xC8CCD0 : 0x48484C),LV_PART_INDICATOR);
+    }
     lv_obj_set_style_text_color(qsBrightValue,lv_color_hex(hudAutoBrightness() ? CYAN : WHITE),0);
-    if(hw.speakerVolume) lv_label_set_text_fmt(qsVolumeValue,"%u%%",unsigned(hw.speakerVolume));
-    else lv_label_set_text(qsVolumeValue,"Tắt tiếng");
+    if(hw.speakerVolume) lv_label_set_text_fmt(qsVolumeValue,"Loa · %u%%",unsigned(hw.speakerVolume));
+    else lv_label_set_text(qsVolumeValue,"Loa tắt");
     const uint16_t t=hudSettingsGet().timeoutSeconds;
     char timeout[24];
     if(!t) strlcpy(timeout,"Luôn sáng",sizeof(timeout));
@@ -149,10 +163,10 @@ void refreshQuickSettings() {
     else snprintf(timeout,sizeof(timeout),"%u phút",unsigned(t/60));
     lv_label_set_text(qsTileValues[0],timeout);
     lv_label_set_text(qsTileValues[1],quietNotices ? "Im lặng" : "Bật");
-    lv_label_set_text(qsTileValues[2],!phoneLinkEnabled() ? "Đã tắt" : linkSecured ? "iPhone" : "Chờ kết nối");
+    lv_label_set_text(qsTileValues[2],!phoneLinkEnabled() ? "Đã tắt" : linkSecured ? "iPhone" : "Đang chờ");
     const bool on[]={false,!quietNotices,phoneLinkEnabled()};
     for(int i=0;i<3;++i) {
-        lv_obj_set_style_bg_color(qsTiles[i],lv_color_hex(on[i] ? CYAN : BUTTON),0);
+        lv_obj_set_style_bg_color(qsTiles[i],lv_color_hex(on[i] ? CYAN : PANEL),0);
         const uint32_t ink=on[i] ? BG : WHITE;
         lv_obj_set_style_text_color(lv_obj_get_child(qsTiles[i],0),lv_color_hex(on[i] ? BG : MUTED),0);
         lv_obj_set_style_text_color(qsTileValues[i],lv_color_hex(ink),0);
@@ -175,9 +189,16 @@ void onQuickSetting(lv_event_t* event) {
         settings.timeoutSeconds=QS_TIMEOUTS[(index+1)%6];
         hudSettingsApply(settings);
     } else if(action==5) quietNotices=!quietNotices;
-    else if(action==6) phoneLinkSetEnabled(!phoneLinkEnabled());
+    else if(action==6) {
+        // Without Bluetooth the HUD locks itself, so switching it off takes a second tap.
+        static uint32_t askedAt=0;
+        if(phoneLinkEnabled() && (!askedAt || millis()-askedAt>3000)) {
+            askedAt=millis()|1; lv_label_set_text(qsTileValues[2],"Tắt?"); return;
+        }
+        askedAt=0; phoneLinkSetEnabled(!phoneLinkEnabled());
+    }
     else if(action==7) hudSetAutoBrightness(!hudAutoBrightness());
-    else if(action==8) { openInfoPanel(); return; }
+    else if(action==8) { pendingInfo=1; return; }
     else if(action==9) {
         static const uint8_t faces[]={0,2,5,6,8,9};
         HudSettings settings=hudSettingsGet();
@@ -193,9 +214,9 @@ void onQuickSetting(lv_event_t* event) {
 }
 lv_obj_t* qsButton(lv_obj_t* parent,int x,int y,const char* text,int action) {
     auto button=lv_button_create(parent);
-    lv_obj_set_pos(button,x,y); lv_obj_set_size(button,56,44);
-    lv_obj_set_style_radius(button,22,0); lv_obj_set_style_shadow_width(button,0,0);
-    lv_obj_set_style_bg_color(button,lv_color_hex(BUTTON),0);
+    lv_obj_set_pos(button,x,y); lv_obj_set_size(button,64,46);
+    lv_obj_set_style_radius(button,23,0); flatButton(button);
+    lv_obj_set_style_bg_opa(button,LV_OPA_TRANSP,0);
     auto caption=label(button,0,0,40,text,WHITE,&lv_font_montserrat_22);
     lv_obj_set_style_text_align(caption,LV_TEXT_ALIGN_CENTER,0); lv_obj_center(caption);
     lv_obj_add_event_cb(button,onQuickSetting,LV_EVENT_CLICKED,reinterpret_cast<void*>(intptr_t(action)));
@@ -206,60 +227,83 @@ void buildQuickSettings() {
     lv_obj_set_style_radius(qsPanel,0,0);
     lv_obj_set_style_bg_opa(qsPanel,LV_OPA_COVER,0);
     lv_obj_set_gesture_bubble(qsPanel,false);
-    label(qsPanel,12,5,170,"ĐIỀU KHIỂN NHANH",CYAN,&hud_font_vietnamese_14);
-    const char* names[]={"Độ sáng","Âm lượng loa HUD"};
+    qsStatus=label(qsPanel,60,3,200,"",WHITE);
+    lv_obj_set_style_text_align(qsStatus,LV_TEXT_ALIGN_CENTER,0);
+    // Brightness and volume: wide pills that fill up, - and + at the ends.
     lv_obj_t** values[]={&qsBrightValue,&qsVolumeValue};
     for(int r=0;r<2;++r) {
-        auto row=box(qsPanel,10,26+r*54,300,50,PANEL); lv_obj_set_style_radius(row,14,0);
-        qsButton(row,3,3,LV_SYMBOL_MINUS,r*2);
+        auto bar=qsBars[r]=lv_bar_create(qsPanel);
+        lv_obj_set_pos(bar,10,31+r*51); lv_obj_set_size(bar,300,46); lv_bar_set_range(bar,0,100);
+        for(auto part : {LV_PART_MAIN,LV_PART_INDICATOR}) {
+            lv_obj_set_style_bg_opa(bar,LV_OPA_COVER,part); lv_obj_set_style_radius(bar,23,part);
+        }
+        qsButton(bar,0,0,LV_SYMBOL_MINUS,r*2);
         if(r==0) { // tapping the middle of the brightness row toggles automatic mode
-            auto middle=box(row,62,0,176,50,PANEL);
+            auto middle=box(bar,84,0,132,46,PANEL); touchExact(middle);
+            lv_obj_set_style_bg_opa(middle,LV_OPA_TRANSP,0);
             lv_obj_add_flag(middle,LV_OBJ_FLAG_CLICKABLE);
             lv_obj_add_event_cb(middle,onQuickSetting,LV_EVENT_CLICKED,reinterpret_cast<void*>(intptr_t(7)));
         }
-        auto name=label(row,62,4,176,r==0 ? "Độ sáng · chạm: tự động" : names[r],MUTED,&hud_font_vietnamese_14);
-        lv_obj_set_style_text_align(name,LV_TEXT_ALIGN_CENTER,0);
-        *values[r]=label(row,62,22,176,"--",WHITE,textFont);
+        *values[r]=label(bar,62,10,176,"--",WHITE,textFont);
         lv_obj_set_style_text_align(*values[r],LV_TEXT_ALIGN_CENTER,0);
-        qsButton(row,241,3,LV_SYMBOL_PLUS,r*2+1);
+        qsButton(bar,236,0,LV_SYMBOL_PLUS,r*2+1);
     }
-    const char* tiles[]={"Tự tắt","Thông báo","BLE"};
+    const char* tiles[]={"Tự tắt","Thông báo","Bluetooth"};
     for(int i=0;i<3;++i) {
-        qsTiles[i]=box(qsPanel,10+i*102,136,96,54,BUTTON);
-        lv_obj_set_style_radius(qsTiles[i],14,0);
+        qsTiles[i]=box(qsPanel,10+i*102,133,96,50,BUTTON);
+        lv_obj_set_style_radius(qsTiles[i],22,0);
         lv_obj_add_flag(qsTiles[i],LV_OBJ_FLAG_CLICKABLE);
-        label(qsTiles[i],10,5,80,tiles[i],MUTED,&hud_font_vietnamese_14);
-        qsTileValues[i]=label(qsTiles[i],10,25,82,"",WHITE,textFont);
-        lv_label_set_long_mode(qsTileValues[i],LV_LABEL_LONG_MODE_DOTS); lv_obj_set_height(qsTileValues[i],24);
+        label(qsTiles[i],4,4,88,tiles[i],MUTED,&hud_font_vietnamese_14);
+        qsTileValues[i]=label(qsTiles[i],4,22,88,"",WHITE,textFont);
+        for(auto text : {lv_obj_get_child(qsTiles[i],0),qsTileValues[i]}) lv_obj_set_style_text_align(text,LV_TEXT_ALIGN_CENTER,0);
+        lv_label_set_long_mode(qsTileValues[i],LV_LABEL_LONG_MODE_DOTS); lv_obj_set_height(qsTileValues[i],25);
         lv_obj_add_event_cb(qsTiles[i],onQuickSetting,LV_EVENT_CLICKED,reinterpret_cast<void*>(intptr_t(4+i)));
     }
     // Bottom row: standalone face/theme controls (usable without the iPhone app) + device info.
-    auto faceBtn=pillButton(qsPanel,10,194,96,42,nullptr,"Mặt",PANEL);
+    auto faceBtn=pillButton(qsPanel,10,188,96,46,nullptr,"Mặt",PANEL);
     lv_obj_add_event_cb(faceBtn,onQuickSetting,LV_EVENT_CLICKED,reinterpret_cast<void*>(intptr_t(9)));
-    auto themeBtn=pillButton(qsPanel,112,194,96,42,nullptr,"Màu",PANEL);
+    auto themeBtn=pillButton(qsPanel,112,188,96,46,nullptr,"Màu",PANEL);
     lv_obj_add_event_cb(themeBtn,onQuickSetting,LV_EVENT_CLICKED,reinterpret_cast<void*>(intptr_t(10)));
-    auto info=pillButton(qsPanel,214,194,96,42,LV_SYMBOL_SETTINGS,"Info",PANEL);
+    auto swatch=box(themeBtn,0,0,18,18,CYAN);            // shows the colour in use
+    lv_obj_set_style_radius(swatch,LV_RADIUS_CIRCLE,0); lv_obj_remove_flag(swatch,LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_move_to_index(swatch,0);
+    auto info=pillButton(qsPanel,214,188,96,46,LV_SYMBOL_SETTINGS,"Info",PANEL);
     lv_obj_add_event_cb(info,onQuickSetting,LV_EVENT_CLICKED,reinterpret_cast<void*>(intptr_t(8)));
-    qsStatus=label(qsPanel,150,5,160,"",WHITE,&hud_font_vietnamese_14);
-    lv_obj_set_style_text_align(qsStatus,LV_TEXT_ALIGN_RIGHT,0);
+    qsBack=backArrow(qsPanel,[](lv_event_t*) { pendingQs=-1; });
     lv_obj_set_hidden(qsPanel,true);
 }
+static void showQuickSettings(int) {
+    hidePopup(); refreshQuickSettings();
+    char line[32]; statusText(line,sizeof(line)); lv_label_set_text(qsStatus,line);
+    lv_obj_set_hidden(infoPanel,true); lv_obj_set_hidden(qsBack,!qsFromMenu);
+    lv_obj_set_hidden(qsPanel,false); lv_obj_move_foreground(qsPanel);
+}
+// Pulled down from the top edge the panel comes from there; opened as an app it slides like one.
 void applyPendingQuickSettings() {
+    if(const int info=pendingInfo) {
+        pendingInfo=0;
+        if(info>0) { infoFromMenu=info==2; transitionStart(Motion::NextPage,[](int) { hidePopup(); openInfoPanel(); },0); }
+        else if(lv_obj_is_visible(infoPanel)) {
+            if(infoFromMenu) transitionStart(Motion::PreviousPage,[](int) { lv_obj_set_hidden(infoPanel,true); },0);
+            else transitionStart(Motion::PreviousPage,showQuickSettings,0);
+        }
+        return;
+    }
     const int request=pendingQs; pendingQs=0;
     if(!request || !qsPanel) return;
-    if(request>0) { hidePopup(); refreshQuickSettings();
-        { char line[32]; statusText(line,sizeof(line)); lv_label_set_text(qsStatus,line); } lv_obj_set_hidden(qsPanel,false); lv_obj_move_foreground(qsPanel); }
-    else lv_obj_set_hidden(qsPanel,true);
+    if(request>0) { qsFromMenu=request==2; transitionStart(qsFromMenu ? Motion::NextPage : Motion::RevealDown,showQuickSettings,0); }
+    else if(!lv_obj_is_hidden(qsPanel))
+        transitionStart(qsFromMenu ? Motion::PreviousPage : Motion::RevealUp,[](int) { lv_obj_set_hidden(qsPanel,true); },0);
 }
 // Classifies quick-settings contacts. Returns true when the contact belongs to it.
 // A contact that starts in the top 48 px stays a normal touch (so nearby buttons
 // still work) until it clearly drags down; then the pending press is cancelled
 // and the drag belongs to quick settings.
 bool quickSettingsTouch(bool down,int x,int y,bool starting,bool wakeOnly) {
-    static bool tracking=false,swallow=false; static int startX=0,startY=0;
+    static bool tracking=false,swallow=false,claimed=false; static int startX=0,startY=0;
     const bool open=qsPanel && !lv_obj_is_hidden(qsPanel);
     if(starting) {
-        startX=x; startY=y; swallow=false;
+        startX=x; startY=y; swallow=claimed=false;
         // Not on the AI page: there swipe-down from the top closes AI.
         tracking=!open && !wakeOnly && y<=QS_EDGE && currentPage!=AI_PAGE &&
             !(pairingPanel && lv_obj_is_visible(pairingPanel)) && !(pinPanel && lv_obj_is_visible(pinPanel)) && !(infoPanel && lv_obj_is_visible(infoPanel));
@@ -267,8 +311,10 @@ bool quickSettingsTouch(bool down,int x,int y,bool starting,bool wakeOnly) {
     if(tracking) {
         const int dx=x-startX, dy=y-startY;
         if(!down) { tracking=false; return false; }
-        if(dy<-6 || abs(dx)>dy+10) { tracking=false; return false; }   // not a downward drag
+        // Not a downward drag. Once its press was taken away the rest of it stays ours.
+        if(dy<-6 || abs(dx)>dy+10) { tracking=false; swallow=claimed; return claimed; }
         if(dy>=QS_CLAIM) {
+            claimed=true;
             if(auto input=lv_indev_active()) lv_indev_reset(input,nullptr);   // no click on what was under the finger
             if(dy>=QS_OPEN) { pendingQs=1; tracking=false; swallow=true; }
             return true;
@@ -277,7 +323,9 @@ bool quickSettingsTouch(bool down,int x,int y,bool starting,bool wakeOnly) {
     }
     if(swallow) { if(!down) swallow=false; return true; }
     if(open) {
-        if(down && startY-y>=40) { pendingQs=-1; swallow=true; if(auto input=lv_indev_active()) lv_indev_reset(input,nullptr); return true; }
+        // Sideways only where there is no slider to drag.
+        const bool back=qsFromMenu && (startY<32 || startY>=133) && x-startX>=50 && abs(y-startY)*2<x-startX;
+        if(down && (startY-y>=40 || back)) { pendingQs=-1; swallow=true; if(auto input=lv_indev_active()) lv_indev_reset(input,nullptr); return true; }
         return false;   // buttons and tiles get normal LVGL presses
     }
     return false;
@@ -336,21 +384,22 @@ void buildPinPanel() {
     lv_obj_set_style_radius(pinPanel, 0, 0);
     lv_obj_set_gesture_bubble(pinPanel, false);
     lv_obj_add_flag(pinPanel, LV_OBJ_FLAG_CLICKABLE); // swallow touches meant for the pages below
-    label(pinPanel, 12, 4, 200, "MÃ PIN CHỦ XE", CYAN, &hud_font_vietnamese_14);
-    pinHint = label(pinPanel, 12, 22, 200, "", MUTED, &hud_font_vietnamese_14);
+    label(pinPanel, 8, 2, 126, "Mã PIN", CYAN);
+    pinHint = label(pinPanel, 8, 30, 126, "", MUTED, &hud_font_vietnamese_14);
     lv_label_set_long_mode(pinHint, LV_LABEL_LONG_MODE_WRAP);
-    pinDots = label(pinPanel, 12, 72, 200, "", WHITE, &lv_font_montserrat_34);
-    label(pinPanel, 12, 120, 196, "Quên mã: xóa mã trong app HUD Connect trên iPhone đã ghép.", MUTED, &hud_font_vietnamese_14);
+    pinDots = label(pinPanel, 8, 110, 126, "", WHITE, &lv_font_montserrat_34);
+    label(pinPanel, 8, 154, 126, "Quên mã: xóa trong app HUD Connect", MUTED, &hud_font_vietnamese_14);
     // 3x4 keypad on the right: 1-9, Hủy, 0, Xóa
     const char* caps[] = {"1","2","3","4","5","6","7","8","9","Hủy","0",LV_SYMBOL_BACKSPACE};
     const int keys[] = {1,2,3,4,5,6,7,8,9,10,0,11};
     for (int i = 0; i < 12; ++i) {
         auto button = lv_button_create(pinPanel);
-        lv_obj_set_pos(button, 214 + (i % 3) * 35, 6 + (i / 3) * 58);
-        lv_obj_set_size(button, 33, 52);
-        lv_obj_set_style_radius(button, 10, 0); lv_obj_set_style_shadow_width(button, 0, 0);
-        lv_obj_set_style_bg_color(button, lv_color_hex(i == 9 ? 0x5A2330 : BUTTON), 0);
-        auto caption = label(button, 0, 0, 33, caps[i], WHITE, i == 9 ? &hud_font_vietnamese_14 : &lv_font_montserrat_22);
+        lv_obj_set_pos(button, 140 + (i % 3) * 60, 6 + (i / 3) * 58);
+        lv_obj_set_size(button, 56, 54);
+        if (i == 9) touchExact(button);
+        lv_obj_set_style_radius(button, 27, 0); flatButton(button);
+        lv_obj_set_style_bg_color(button, lv_color_hex(PANEL), 0);
+        auto caption = label(button, 0, 0, 56, caps[i], WHITE, i == 9 ? &hud_font_vietnamese_14 : i == 11 ? &lv_font_montserrat_22 : &hud_font_vietnamese_24);
         lv_obj_set_style_text_align(caption, LV_TEXT_ALIGN_CENTER, 0); lv_obj_center(caption);
         lv_obj_add_event_cb(button, onPinKey, LV_EVENT_CLICKED, reinterpret_cast<void*>(intptr_t(keys[i])));
     }
@@ -376,10 +425,10 @@ void buildLockSheet() {
     auto body = label(lockSheet, 20, 104, 280, "Mở bằng iPhone của bạn: bật Bluetooth và HUD Connect, HUD sẽ tự mở.", MUTED, &hud_font_vietnamese_14);
     lv_obj_set_style_text_align(body, LV_TEXT_ALIGN_CENTER, 0);
     lockPinButton = lv_button_create(lockSheet);
-    lv_obj_set_pos(lockPinButton, 80, 160); lv_obj_set_size(lockPinButton, 160, 48);
-    lv_obj_set_style_radius(lockPinButton, 24, 0); lv_obj_set_style_shadow_width(lockPinButton, 0, 0);
+    lv_obj_set_pos(lockPinButton, 40, 156); lv_obj_set_size(lockPinButton, 240, 60);
+    lv_obj_set_style_radius(lockPinButton, 30, 0); lv_obj_set_style_shadow_width(lockPinButton, 0, 0);
     lv_obj_set_style_bg_color(lockPinButton, lv_color_hex(CYAN), 0);
-    auto caption = label(lockPinButton, 0, 0, 150, "Nhập mã PIN", BG, &hud_font_vietnamese_24);
+    auto caption = label(lockPinButton, 0, 0, 230, "Nhập mã PIN", BG, &hud_font_vietnamese_24);
     lv_obj_set_style_text_align(caption, LV_TEXT_ALIGN_CENTER, 0); lv_obj_center(caption);
     lv_obj_add_event_cb(lockPinButton, onLockPin, LV_EVENT_CLICKED, nullptr);
     lv_obj_set_hidden(lockSheet, true);
@@ -403,6 +452,7 @@ void updateLock(uint32_t now) {
     }
     if (locked && pendingLockTap) {
         pendingLockTap = false;
+        if (!phoneLinkEnabled()) phoneLinkSetEnabled(true);    // the only way back in without a PIN
         lv_obj_set_hidden(lockPinButton, !hudOwnerPinSet());
         lv_obj_set_hidden(lockSheet, false); lv_obj_move_foreground(lockSheet);
         lockSheetUntil = now + 8000;
@@ -438,6 +488,7 @@ bool companionUiTouch(bool down,int x,int y,bool wakeOnly,int touches,int x2,int
             return true;
         }
     }
+    if(alarmRinging()) return wakeOnly || uint32_t(millis()-overlayShownAt)<600;     // its buttons work even while locked
     if(hudLocked()) {
         // Locked: the lock sheet and PIN keypad take normal taps; anything else
         // only opens the lock sheet on release.
@@ -450,13 +501,14 @@ bool companionUiTouch(bool down,int x,int y,bool wakeOnly,int touches,int x2,int
     {
         static bool qsPreviousDown=false;
         const bool starting=down && !qsPreviousDown; qsPreviousDown=down;
-        if(quickSettingsTouch(down,x,y,starting,wakeOnly)) return true;
+        if(quickSettingsTouch(down,x,y,starting,wakeOnly)) { pageSwipeCancelTouch(); return true; }
         if(qsPanel && !lv_obj_is_hidden(qsPanel)) return false;
     }
     // Keep the AI drawer reachable from destination results/confirmation.
     // Remember where this contact began so moving upwards does not suddenly
     // turn the same edge swipe into a blocked modal contact.
     static bool previousDown=false,mapSearchEdge=false;
+    const bool starting=down && !previousDown;
     if(down && !previousDown) mapSearchEdge=mapSearchPanel && lv_obj_is_visible(mapSearchPanel) && y>=viewHeight-40;
     const bool blocked=wakeOnly || (pairingPanel && lv_obj_is_visible(pairingPanel)) || (pinPanel && lv_obj_is_visible(pinPanel)) || (infoPanel && lv_obj_is_visible(infoPanel)) ||
         (deleteDialog && lv_obj_is_visible(deleteDialog)) || (mapStopDialog && lv_obj_is_visible(mapStopDialog)) || (mapSearchPanel && lv_obj_is_visible(mapSearchPanel) && !mapSearchEdge);
@@ -467,6 +519,15 @@ bool companionUiTouch(bool down,int x,int y,bool wakeOnly,int touches,int x2,int
     if(action!=hudvoice::Gesture::None) pendingAiGesture=action;
     // Input callbacks only classify/consume the contact. UI mutation and BLE
     // commands are applied on the next normal main-loop tick.
-    return consumed || aiGesture.consumes() || action!=hudvoice::Gesture::None;
+    const bool claimed=aiGesture.consumes() || action!=hudvoice::Gesture::None;
+    if(claimed && !consumed) if(auto input=lv_indev_active()) lv_indev_reset(input,nullptr);   // no click underneath
+    if(consumed || claimed) { pageSwipeCancelTouch(); return true; }
+    // A press on something that has only just appeared, or while a page still slides in, was
+    // meant for what was there before. Swipes keep working.
+    if(menuTouch(down && !blocked,x,y,starting)) { pageSwipeCancelTouch(); return true; }
+    static bool stray=false;
+    if(starting) stray=transitionActive() || uint32_t(millis()-overlayShownAt)<400;
+    if(pageSwipeTouch(down,x,y,starting,blocked)) return true;
+    return stray;
 }
 

@@ -11,6 +11,11 @@ void companionUiPrintStatus();
 bool companionUiNavigationActive();
 // touches/x2/y2: second contact for two-finger map gestures.
 bool companionUiTouch(bool down,int x,int y,bool wakeOnly,int touches=1,int x2=0,int y2=0);
+// Moves a press that narrowly missed a button onto it, for the whole contact.
+void companionUiAim(bool pressed,int32_t& x,int32_t& y);
+#ifdef HUD_UI_TEST
+bool companionUiTestCommand(const char* command);
+#endif
 void companionUiLayout(int width,int height);
 // True once after a new (not pre-existing) allowed notification arrived; wakes the display.
 bool companionUiConsumeWakeRequest();

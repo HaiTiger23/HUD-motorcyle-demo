@@ -75,6 +75,10 @@ struct HUDAppRule: Identifiable {
     private var speedChannel: CBCharacteristic?
     private var infoChannel: CBCharacteristic?
     var onMapControl: ((HUDMapControl) -> Void)?
+    /// 8-byte commands of the HUD's own apps (see HUDAppWire).
+    var onAppCommand: ((Data) -> Void)?
+    /// The camera viewfinder owns the picture transfer; the map waits.
+    var cameraActive = false
     @Published var settings = HUDSettings()
     @Published var hardware = HUDHardwareSettings()
     @Published var hardwareReady=false
@@ -382,7 +386,9 @@ struct HUDAppRule: Identifiable {
     @discardableResult func sendWallpaper(_ jpeg: Data) -> Bool {
         send(jpeg: jpeg, wallpaper: true) != nil
     }
-    @discardableResult func send(jpeg: Data, externalGuidance: Bool = false, wallpaper: Bool = false,
+    /// A 320x240 viewfinder picture; dropped when the link is busy.
+    @discardableResult func sendCamera(_ jpeg: Data) -> Bool { send(jpeg: jpeg, camera: true) != nil }
+    @discardableResult func send(jpeg: Data, externalGuidance: Bool = false, wallpaper: Bool = false, camera: Bool = false,
                                  motion: MapFrameMotion? = nil) -> UInt32? {
         guard ready, !busy, let device, rx != nil else { return nil }
         frameID &+= 1
@@ -391,7 +397,7 @@ struct HUDAppRule: Identifiable {
         wallpaperTransfer = wallpaper
         let mode = motion.map { HUDWire.motionHeader(id: frameID, pixelsPerSecond: $0.speed, marker: $0.marker,
             light: $0.light, margin: $0.margin, previousFrame: $0.previousFrame, advance: $0.advance) }
-            ?? (wallpaper ? Data([6]) : Data([5, externalGuidance ? 1 : 0]))
+            ?? (camera ? Data([8]) : wallpaper ? Data([6]) : Data([5, externalGuidance ? 1 : 0]))
         packets = [mode] + newPackets; packetIndex = 0; busy = true
         frameAcknowledged = false; transferStarted = Date(); transferBytes = jpeg.count
         timeout = Timer.scheduledTimer(withTimeInterval: 12, repeats: false) { [weak self] _ in
@@ -435,7 +441,7 @@ struct HUDAppRule: Identifiable {
         guard !waitingWrite, let device, let rx else { return }
         while packetIndex < packets.count {
             let packet = packets[packetIndex]
-            if packet.first == 1 || packet.first == 3 || packet.first == 5 || packet.first == 6 || packet.first == 7 {
+            if packet.first == 1 || packet.first == 3 || packet.first == 5 || packet.first == 6 || packet.first == 7 || packet.first == 8 {
                 waitingWrite = true; packetIndex += 1
                 device.writeValue(packet, for: rx, type: .withResponse)
                 return
@@ -484,6 +490,9 @@ struct HUDAppRule: Identifiable {
         guard characteristic.uuid == Self.txID else { return }
         if error == nil, ready, let data = characteristic.value, let control = HUDMapControl(data) {
             onMapControl?(control); return
+        }
+        if error == nil, ready, let data = characteristic.value, data.count == 8, data.first == 0x81 {
+            onAppCommand?(data); return
         }
         guard error == nil, let data = characteristic.value, data.count == 5, busy else { return }
         let id = (0..<4).reduce(UInt32(0)) { $0 | UInt32(data[$1 + 1]) << ($1 * 8) }

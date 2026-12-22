@@ -1,6 +1,7 @@
 #include "nav_stream.h"
 #include "hud_settings.h"
 #include "ai_voice.h"
+#include "app_link.h"
 #include <Arduino.h>
 #include <NimBLEDevice.h>
 #include <nav_protocol.h>
@@ -27,6 +28,10 @@ std::atomic<bool> clearPending{false};
 bool wallpaperNext = false, wallpaperReady = false;
 uint8_t* wallpaper = nullptr;
 size_t wallpaperSize = 0;
+// Camera pictures come the same way after [8]; only the newest one is kept.
+bool cameraNext = false, cameraReady = false;
+uint8_t* camera = nullptr;
+size_t cameraSize = 0;
 size_t readySize = 0;
 hudnav::MapMotion pendingMotion, receivingMotion;
 uint32_t frames = 0, rejected = 0;
@@ -56,7 +61,10 @@ class InfoInput : public NimBLECharacteristicCallbacks {
     void onWrite(NimBLECharacteristic* ch, NimBLEConnInfo& peer) override {
         if (!peer.isEncrypted()) return;
         const auto value=ch->getValue();
-        const uint8_t* b=value.data(); const size_t n=value.size();
+        receive(value.data(),value.size());
+    }
+public:
+    void receive(const uint8_t* b,size_t n) {
         TripInfo next;
         if (hudnav::decodeTrip(b,n,next)) {
             next.active=true; next.receivedAt=millis()|1;
@@ -88,13 +96,23 @@ class InfoInput : public NimBLECharacteristicCallbacks {
             next.rainChance=next.rainKnown ? b[1] : 0; next.rainInMinutes=next.rainKnown ? le16(b+2) : 0xFFFF;
             next.tempTenths=int16_t(le16(b+4)); next.sunriseMinute=le16(b+6); next.sunsetMinute=le16(b+8);
             portENTER_CRITICAL(&infoLock); weather=next; portEXIT_CRITICAL(&infoLock);
-        }
+        } else appLinkReceive(b,n);
     }
 } infoInput;
 class Incoming : public NimBLECharacteristicCallbacks {
     void onWrite(NimBLECharacteristic* characteristic, NimBLEConnInfo& peer) override {
         if (!peer.isEncrypted() || !guard) return;
         const auto& value = characteristic->getValue();
+        receive({value.data(), value.size()}, peer.getConnHandle());
+    }
+public:
+    struct Bytes {
+        const uint8_t* bytes; size_t count;
+        const uint8_t* data() const { return bytes; }
+        size_t size() const { return count; }
+        uint8_t operator[](size_t i) const { return bytes[i]; }
+    };
+    void receive(Bytes value, uint16_t peer) {
         xSemaphoreTake(guard, portMAX_DELAY);
         if (value.size() == 2 && value[0] == 5 && value[1] < 2) {
             externalGuidance = value[1];
@@ -111,7 +129,12 @@ class Incoming : public NimBLECharacteristicCallbacks {
         }
         if (value.size() == 1 && value[0] == 6) {
             receiver->reset(); receiver->expect(hudnav::WALL_WIDTH, hudnav::WALL_HEIGHT);
-            wallpaperNext = true;
+            wallpaperNext = true; cameraNext = false;
+            xSemaphoreGive(guard); return;
+        }
+        if (value.size() == 1 && value[0] == 8) {
+            receiver->reset(); receiver->expect(hudnav::WIDTH, hudnav::HEIGHT);
+            cameraNext = camera != nullptr; wallpaperNext = false;
             xSemaphoreGive(guard); return;
         }
         if (value.size() == 1 && value[0] == 4) {
@@ -129,7 +152,7 @@ class Incoming : public NimBLECharacteristicCallbacks {
         }
         hudnav::Result result = hudnav::Result::Rejected;
         if (!ready) {
-            if (!wallpaperNext && value.size() == 13 && value[0] == 1) {
+            if (!wallpaperNext && !cameraNext && value.size() == 13 && value[0] == 1) {
                 receivingMotion = pendingMotion.frame == le32(value.data() + 1) ? pendingMotion : hudnav::MapMotion{};
                 pendingMotion = {};
                 receiver->expect(receivingMotion.width(), receivingMotion.height());
@@ -140,6 +163,9 @@ class Incoming : public NimBLECharacteristicCallbacks {
             // Kept apart from map frames: copy out and let the UI save it.
             if (wallpaper) { memcpy(wallpaper, back, receiver->size()); wallpaperSize = receiver->size(); wallpaperReady = true; }
             wallpaperNext = false; receiver->reset(); receiver->expect(hudnav::WIDTH, hudnav::HEIGHT);
+        } else if (result == hudnav::Result::Complete && cameraNext) {
+            memcpy(camera, back, receiver->size()); cameraSize = receiver->size(); cameraReady = true;
+            cameraNext = false; receiver->reset();
         } else if (result == hudnav::Result::Complete) {
             readySize = receiver->size();
             ready = true;
@@ -147,12 +173,13 @@ class Incoming : public NimBLECharacteristicCallbacks {
         } else if (result == hudnav::Result::Rejected) {
             ++rejected;
             if (wallpaperNext && value.size() == 5 && value[0] == 3) { wallpaperNext = false; receiver->expect(hudnav::WIDTH, hudnav::HEIGHT); }
+            if (cameraNext && value.size() == 5 && value[0] == 3) cameraNext = false;
         }
         if (value.size() == 5 && value[0] == 3) {
             const uint8_t reply[] = {uint8_t(result == hudnav::Result::Complete ? 0 : 1),
                 value[1], value[2], value[3], value[4]};
             acknowledgement->setValue(reply, sizeof(reply));
-            acknowledgement->notify(peer.getConnHandle());
+            acknowledgement->notify(peer);
         }
         xSemaphoreGive(guard);
     }
@@ -164,6 +191,8 @@ bool navStreamBegin(NimBLEServer* server) {
     back = static_cast<uint8_t*>(heap_caps_malloc(hudnav::MAX_IMAGE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     guard = xSemaphoreCreateMutex();
     wallpaper = static_cast<uint8_t*>(heap_caps_malloc(hudnav::MAX_IMAGE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    camera = static_cast<uint8_t*>(heap_caps_malloc(hudnav::MAX_IMAGE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    appLinkBegin();
     if (!front || !back || !guard) return false;
     receiver = new (std::nothrow) hudnav::Receiver(back, hudnav::MAX_IMAGE);
     if (!receiver) return false;
@@ -186,13 +215,13 @@ bool navStreamBegin(NimBLEServer* server) {
     return true;
 }
 void navStreamReset() {
-    aiVoiceReset();
+    aiVoiceReset(); appLinkReset();
     portENTER_CRITICAL(&infoLock); safety = SafetyInfo{}; lastAlertSeq = 0; portEXIT_CRITICAL(&infoLock);
     pendingAlertTone.store(0);
     if (!guard) return;
     xSemaphoreTake(guard, portMAX_DELAY);
     receiver->reset(); receiver->expect(hudnav::WIDTH, hudnav::HEIGHT);
-    wallpaperNext = false;
+    wallpaperNext = cameraNext = cameraReady = false;
     ready = false;
     cleared = true;
     clearPending.store(true);
@@ -287,6 +316,20 @@ bool navStreamTakeWallpaper(uint8_t* out, size_t capacity, size_t& size) {
     xSemaphoreGive(guard);
     return have;
 }
+bool navStreamTakeCamera(uint8_t* out, size_t capacity, size_t& size) {
+    if (!guard) return false;
+    xSemaphoreTake(guard, portMAX_DELAY);
+    const bool have = cameraReady && cameraSize <= capacity;
+    if (have) { memcpy(out, camera, cameraSize); size = cameraSize; }
+    cameraReady = false;
+    xSemaphoreGive(guard);
+    return have;
+}
+bool navStreamAppCommand(const uint8_t* bytes, size_t size) {
+    if (!acknowledgement || !navigationServer || navigationServer->getConnectedCount() != 1) return false;
+    const auto peer = navigationServer->getPeerInfo(uint8_t(0));
+    return peer.isEncrypted() && acknowledgement->notify(bytes, size, peer.getConnHandle());
+}
 bool navStreamToday(TodayDistance& out) {
     portENTER_CRITICAL(&infoLock); out=today; portEXIT_CRITICAL(&infoLock);
     return out.valid;
@@ -304,3 +347,9 @@ void navStreamMarkDisplayed(uint32_t frame) {
     displayedFrame = frame;
     xSemaphoreGive(guard);
 }
+#ifdef HUD_UI_TEST
+// A packet as if the phone had written it (serial test command PKT).
+void navStreamTestReceive(bool map, const uint8_t* bytes, size_t size) {
+    if (map) incoming.receive({bytes, size}, 0xFFFF); else infoInput.receive(bytes, size);
+}
+#endif

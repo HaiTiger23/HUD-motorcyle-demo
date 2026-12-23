@@ -622,4 +622,27 @@ final class HUDNavCoreTests: XCTestCase {
         tracker.reset()
         XCTAssertEqual(tracker.update(stepEnd: 1500, distanceToTurn: 20, maneuver: 6), .arrived)
     }
+
+    func testYouTubeWebSearchParser() {
+        let req = HUDYouTubeSearch.webSearchRequest("sơn tùng mtp")
+        XCTAssertNotNil(req)
+        XCTAssertTrue(req?.url?.absoluteString.contains("youtube.com/results") == true)
+        XCTAssertNil(HUDYouTubeSearch.webSearchRequest("   "))
+
+        let html = """
+        <html><script>var ytInitialData = {"contents":{"items":[
+          {"videoRenderer":{"videoId":"0p316siFeYY","title":{"runs":[{"text":"Bài 1 &amp; Remix"}]}}},
+          {"videoRenderer":{"videoId":"0p316siFeYY","title":{"runs":[{"text":"Duplicate"}]}}},
+          {"videoRenderer":{"videoId":"fXvYHPByWLw","title":{"simpleText":"Bài 2 &#39;Live&#39;"}}},
+          {"videoRenderer":{"videoId":"bad","title":{"simpleText":"Ignored"}}}
+        ]}};</script></html>
+        """
+        let parsed = HUDYouTubeSearch.parseWebSearch(Data(html.utf8), limit: 5)
+        XCTAssertEqual(parsed?.count, 2)
+        XCTAssertEqual(parsed?[0].title, "Bài 1 & Remix")
+        XCTAssertEqual(parsed?[0].url.absoluteString, "https://www.youtube.com/watch?v=0p316siFeYY")
+        XCTAssertEqual(parsed?[1].title, "Bài 2 'Live'")
+        XCTAssertEqual(parsed?[1].url.absoluteString, "https://www.youtube.com/watch?v=fXvYHPByWLw")
+        XCTAssertNil(HUDYouTubeSearch.parseWebSearch(Data("<html>no data</html>".utf8)))
+    }
 }

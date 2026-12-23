@@ -520,6 +520,10 @@ void handleSerialCommands() {
             cleanNvs();
         } else if (strcmp(command, "NVS") == 0) {
             printNvs();
+        } else if (strcmp(command, "SPKTEST") == 0) {
+            const bool ok = aiVoiceTestSpeaker();
+            Serial.printf("SPKTEST: queued=%u; vol=%u; gpio1=%d\n", unsigned(ok),
+                          unsigned(hudHardwareSettingsGet().speakerVolume), digitalRead(1));
         } else if (strcmp(command, "STATUS") == 0) {
             Serial.printf("HUD iPhone running; heap=%u; touch=%s\n", ESP.getFreeHeap(),
                           touchInput ? "FT6336 ready" : "unavailable");

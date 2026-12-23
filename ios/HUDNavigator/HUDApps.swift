@@ -19,6 +19,9 @@ struct HUDVideo: Codable, Identifiable, Equatable {
     @Published private(set) var playerShown = false
     @Published private(set) var playingTitle = ""
     @Published private(set) var searchKeySaved = false
+    @Published var openInYouTubeApp: Bool = UserDefaults.standard.object(forKey: "hudOpenInYouTubeApp") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(openInYouTubeApp, forKey: "hudOpenInYouTubeApp") }
+    }
     let player = HUDYouTubePlayer()
     @Published private(set) var cameraNote = ""
     @Published private(set) var remindersAllowed = false
@@ -147,8 +150,21 @@ struct HUDVideo: Codable, Identifiable, Equatable {
             withUnsafeBytes(of: value.littleEndian) { samples.append(contentsOf: $0) }
         }
         func le(_ value: Int, _ bytes: Int) -> Data { Data((0..<bytes).map { UInt8(truncatingIfNeeded: value >> ($0 * 8)) }) }
-        return Data("RIFF".utf8) + le(36 + samples.count, 4) + Data("WAVEfmt ".utf8) + le(16, 4) + le(1, 2) + le(1, 2)
-            + le(rate, 4) + le(rate * 2, 4) + le(2, 2) + le(16, 2) + Data("data".utf8) + le(samples.count, 4) + samples
+        var wav = Data(capacity: 44 + samples.count)
+        wav.append(contentsOf: "RIFF".utf8)
+        wav.append(le(36 + samples.count, 4))
+        wav.append(contentsOf: "WAVEfmt ".utf8)
+        wav.append(le(16, 4))
+        wav.append(le(1, 2))
+        wav.append(le(1, 2))
+        wav.append(le(rate, 4))
+        wav.append(le(rate * 2, 4))
+        wav.append(le(2, 2))
+        wav.append(le(16, 2))
+        wav.append(contentsOf: "data".utf8)
+        wav.append(le(samples.count, 4))
+        wav.append(samples)
+        return wav
     }
 
     // MARK: Camera
@@ -298,11 +314,28 @@ struct HUDVideo: Codable, Identifiable, Equatable {
     }
     private func start(_ index: Int) {
         guard queue.indices.contains(index) else { return }
+        let video = queue[index]
+        if openInYouTubeApp {
+            guard inFront else {
+                waitingPlay = (index, Date())
+                notify("Mở YouTube: " + video.title, "Chạm để mở thẳng trên app YouTube.", sound: true)
+                reply(.youTube, 2, "Chạm thông báo trên iPhone để mở")
+                return
+            }
+            closeCamera(); stopRinging(tellHUD: false)
+            if playerShown {
+                playerShown = false; player.close(); UIApplication.shared.isIdleTimerDisabled = false
+            }
+            queueIndex = index; playingTitle = video.title
+            UIApplication.shared.open(video.url)
+            reply(.youTube, 2, "Đang mở YouTube: " + playingTitle)
+            return
+        }
         guard inFront else { waitingPlay = (index, Date()); askToOpen(); return }
         closeCamera(); stopRinging(tellHUD: false)
-        queueIndex = index; playingTitle = queue[index].title; playerShown = true
+        queueIndex = index; playingTitle = video.title; playerShown = true
         UIApplication.shared.isIdleTimerDisabled = true         // a locked phone would stop the player
-        player.load(queue[index].url)
+        player.load(video.url)
         reply(.youTube, 2, "Đang mở: " + playingTitle)
     }
     func play(_ video: HUDVideo) { queue = videos; failures = 0; start(videos.firstIndex(of: video) ?? 0) }
@@ -335,19 +368,42 @@ struct HUDVideo: Codable, Identifiable, Equatable {
     /// Words spoken to the HUD (or typed in the app); the results replace the list on the HUD.
     func searchYouTube(_ words: String) async {
         func problem(_ text: String) { videoNote = text; reply(.youTube, 4, text) }
-        guard let request = HUDYouTubeSearch.request(words, key: RouterKey.read(Self.searchKey), bundle: Bundle.main.bundleIdentifier ?? "") else {
-            problem("Nhập khóa YouTube trong HUD Connect"); return
+        var found: [HUDYouTubeSearch.Result]?
+        var hadNetwork = false
+
+        let savedKey = RouterKey.read(Self.searchKey)
+        if !savedKey.isEmpty,
+           let request = HUDYouTubeSearch.request(words, key: savedKey, bundle: Bundle.main.bundleIdentifier ?? "") {
+            if let (data, response) = try? await URLSession.shared.data(for: request) {
+                hadNetwork = true
+                let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+                if code == 200, let parsed = HUDYouTubeSearch.parse(data), !parsed.isEmpty {
+                    found = parsed
+                } else {
+                    HUDDiagnostics.record("HUD YouTube API search failed: status=\(code), falling back to web")
+                }
+            }
         }
-        guard let (data, response) = try? await URLSession.shared.data(for: request) else { problem("Không có mạng để tìm"); return }
-        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard code == 200, let found = HUDYouTubeSearch.parse(data) else {
-            HUDDiagnostics.record("HUD YouTube search: status=\(code)")
-            problem(code == 403 || code == 429 ? "Hết lượt tìm hôm nay hoặc khóa bị chặn" : code == 400 ? "Khóa YouTube chưa đúng" : "YouTube chưa trả lời, thử lại"); return
+
+        if found == nil, let webReq = HUDYouTubeSearch.webSearchRequest(words) {
+            if let (data, response) = try? await URLSession.shared.data(for: webReq) {
+                hadNetwork = true
+                let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+                if code == 200, let parsed = HUDYouTubeSearch.parseWebSearch(data, limit: HUDAppWire.maxItems) {
+                    found = parsed
+                } else {
+                    HUDDiagnostics.record("HUD YouTube web search failed: status=\(code)")
+                }
+            }
         }
+
+        guard hadNetwork else { problem("Không có mạng để tìm"); return }
+        guard let found else { problem("YouTube chưa trả lời, thử lại"); return }
         guard !found.isEmpty else { problem("Không tìm thấy bài này"); return }
         videoNote = ""
         show(found.map { HUDVideo(title: $0.title, url: $0.url) })
-        reply(.youTube, playerShown ? (player.playing ? 1 : 3) : 2, playerShown ? playingTitle : "Chọn bài để phát")
+        let hint = openInYouTubeApp ? "Chọn bài để mở YouTube" : "Chọn bài để phát"
+        reply(.youTube, playerShown ? (player.playing ? 1 : 3) : 2, playerShown ? playingTitle : hint)
     }
 
     // MARK: Hourly weather

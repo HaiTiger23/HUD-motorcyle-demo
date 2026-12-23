@@ -33,6 +33,64 @@ public enum HUDYouTubeSearch {
             return Result(title: plain(item.snippet.title), url: url)
         }
     }
+    /// Keyless YouTube web search request used when no Data API key is configured.
+    public static func webSearchRequest(_ query: String) -> URLRequest? {
+        let words = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !words.isEmpty, var parts = URLComponents(string: "https://www.youtube.com/results") else { return nil }
+        parts.queryItems = [
+            URLQueryItem(name: "search_query", value: String(words.prefix(120))),
+            URLQueryItem(name: "hl", value: "vi"),
+            URLQueryItem(name: "gl", value: "VN")
+        ]
+        guard let url = parts.url else { return nil }
+        var request = URLRequest(url: url, timeoutInterval: 12)
+        request.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36", forHTTPHeaderField: "User-Agent")
+        request.setValue("vi-VN,vi;q=0.9,en;q=0.5", forHTTPHeaderField: "Accept-Language")
+        return request
+    }
+    /// Extracts `videoRenderer` entries from YouTube's `ytInitialData` JSON blob.
+    public static func parseWebSearch(_ data: Data, limit: Int = 10) -> [Result]? {
+        guard limit > 0, let html = String(data: data, encoding: .utf8) else { return nil }
+        let markers = ["var ytInitialData = ", "window[\"ytInitialData\"] = "]
+        var jsonStart: String.Index?
+        for marker in markers {
+            if let range = html.range(of: marker) { jsonStart = range.upperBound; break }
+        }
+        guard let start = jsonStart,
+              let end = html.range(of: ";</script>", range: start..<html.endIndex)?.lowerBound else { return nil }
+        let slice = String(html[start..<end])
+        guard let jsonData = slice.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: jsonData) else { return nil }
+
+        var results: [Result] = []
+        var seen: Set<String> = []
+        func walk(_ node: Any) {
+            if results.count >= limit { return }
+            if let dict = node as? [String: Any] {
+                if let vr = dict["videoRenderer"] as? [String: Any],
+                   let id = vr["videoId"] as? String, id.count == 11,
+                   !seen.contains(id),
+                   let titleObj = vr["title"] as? [String: Any] {
+                    var title = ""
+                    if let runs = titleObj["runs"] as? [[String: Any]] {
+                        title = runs.compactMap { $0["text"] as? String }.joined()
+                    } else if let simple = titleObj["simpleText"] as? String {
+                        title = simple
+                    }
+                    let cleanTitle = plain(title).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !cleanTitle.isEmpty, let url = HUDAppWire.youTubeLink("https://www.youtube.com/watch?v=" + id) {
+                        seen.insert(id)
+                        results.append(Result(title: cleanTitle, url: url))
+                    }
+                }
+                for value in dict.values { walk(value); if results.count >= limit { return } }
+            } else if let arr = node as? [Any] {
+                for item in arr { walk(item); if results.count >= limit { return } }
+            }
+        }
+        walk(root)
+        return results
+    }
     /// Titles arrive HTML-escaped.
     static func plain(_ text: String) -> String {
         [("&quot;", "\""), ("&#39;", "'"), ("&lt;", "<"), ("&gt;", ">"), ("&amp;", "&")]

@@ -231,29 +231,30 @@ void worker(void*) {
                 const uint8_t pattern=tonePattern.load();
                 i2s_zero_dma_buffer(I2S_NUM_0); i2s_start(I2S_NUM_0);
                 digitalWrite(1,LOW); // SC8002B SHUTDOWN is active HIGH.
+                vTaskDelay(pdMS_TO_TICKS(120)); // Let SC8002B wake from shutdown before audio starts.
                 switch(pattern) {
                 case 1: // Turn approaching (~200 m): single crisp chime
-                    playBurst(880,7,7500);
+                    playBurst(880,7,11000);
                     break;
                 case 2: // Turn imminent (~50 m) / arrived: double chime
-                    if(playBurst(1046,5,8000) && playBurst(0,3,0)) playBurst(1046,6,8000);
+                    if(playBurst(1046,5,12000) && playBurst(0,3,0)) playBurst(1046,6,12000);
                     break;
                 case 3: // Overspeed / speed camera warning: triple alert chirp
-                    if(playBurst(1320,4,9000) && playBurst(0,2,0) && playBurst(980,4,9000) && playBurst(0,2,0))
-                        playBurst(1320,4,9000);
+                    if(playBurst(1320,4,13000) && playBurst(0,2,0) && playBurst(980,4,13000) && playBurst(0,2,0))
+                        playBurst(1320,4,13000);
                     break;
                 case 4: // Incoming call ring trill
-                    if(playBurst(784,3,8500) && playBurst(988,3,8500) && playBurst(784,3,8500) && playBurst(988,3,8500) &&
+                    if(playBurst(784,3,12000) && playBurst(988,3,12000) && playBurst(784,3,12000) && playBurst(988,3,12000) &&
                        playBurst(0,4,0) &&
-                       playBurst(784,3,8500) && playBurst(988,3,8500) && playBurst(784,3,8500))
-                        playBurst(988,3,8500);
+                       playBurst(784,3,12000) && playBurst(988,3,12000) && playBurst(784,3,12000))
+                        playBurst(988,3,12000);
                     break;
                 case 5: // Alarm clock: two rising pairs
                     if(playBurst(1175,5,15000) && playBurst(0,2,0) && playBurst(1568,7,15000) && playBurst(0,8,0) &&
                        playBurst(1175,5,15000) && playBurst(0,2,0)) playBurst(1568,7,15000);
                     break;
-                default: // Speaker test
-                    playBurst(660,12,8000);
+                default: // Speaker test: clear two-note chime
+                    if(playBurst(880,14,16000) && playBurst(0,2,0)) playBurst(1175,18,16000);
                     break;
                 }
                 vTaskDelay(pdMS_TO_TICKS(180));

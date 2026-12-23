@@ -16,6 +16,7 @@ import SwiftUI
                 }
                 if !bluetooth.ready { Label("Chưa kết nối HUD", systemImage: "antenna.radiowaves.left.and.right.slash").foregroundStyle(.orange) }
                 Section {
+                    Toggle("Mở thẳng trong app YouTube", isOn: $apps.openInYouTubeApp)
                     ForEach(apps.videos) { video in
                         Button { apps.play(video) } label: { Label(video.title, systemImage: "play.rectangle.fill").lineLimit(2) }
                             .foregroundStyle(.primary)
@@ -30,19 +31,19 @@ import SwiftUI
                     }
                     if !apps.videoNote.isEmpty { Text(apps.videoNote).font(.footnote).foregroundStyle(.orange) }
                 } header: { Text("YouTube") } footer: {
-                    Text("Bấm bài trên HUD là phát ngay khi HUD Connect đang mở trên màn hình. Nếu iPhone khóa hoặc đang ở app khác, bạn chạm vào thông báo để phát.")
+                    Text("Bấm bài trên HUD là mở thẳng app YouTube trên iPhone khi HUD Connect đang mở. Nếu iPhone khóa hoặc ở app khác, chạm vào thông báo để mở thẳng YouTube.")
                 }
                 Section {
                     if apps.searchKeySaved {
-                        Label("Đã có khóa tìm kiếm", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                        Label("Đã có khóa dự phòng", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
                         Button("Xóa khóa", role: .destructive) { apps.saveSearchKey("") }
                     } else {
-                        SecureField("Khóa YouTube Data API", text: $key)
+                        SecureField("Khóa YouTube Data API (tùy chọn)", text: $key)
                         Button("Lưu khóa") { apps.saveSearchKey(key); key = "" }.disabled(key.isEmpty)
                         Link("Tạo khóa miễn phí", destination: URL(string: "https://console.cloud.google.com/apis/library/youtube.googleapis.com")!)
                     }
                 } header: { Text("Tìm nhạc bằng giọng nói") } footer: {
-                    Text("Trên HUD, mở YouTube, giữ nút Mic và nói tên bài. Khóa lưu trong Keychain của iPhone. Google cho khoảng 100 lượt tìm miễn phí mỗi ngày.")
+                    Text("Trên HUD, mở YouTube, giữ nút Mic và nói tên bài — tìm được trực tiếp không cần tạo khóa. Khóa API chỉ là tùy chọn dự phòng.")
                 }
                 Section {
                     if apps.remindersAllowed { Label("Đang đồng bộ với HUD", systemImage: "checkmark.circle.fill").foregroundStyle(.green) }
